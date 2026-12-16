@@ -1,0 +1,180 @@
+/* FlightBoard — Solari split-flap, 1920x1080 TV-safe. The tile grid is a
+   canvas (js/board.js); only the clock, title and headers are DOM.
+   OLED burn-in: board.js drifts the whole screen 1px at a time along a
+   figure-eight and blacks it out for 3s every 15 min; peak yellow is held below
+   full-bright and the static clock + headers are dimmed further. */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+:root { --fg: #846900; --dim: #39310b; --k: 1; }   /* --k: brightness, set by board.js from YVR's sky */
+/* Everything visible brightens together; not body, so the keepalive video is left alone.
+   html.fade (after launch) fades changes: 20s, as FADE_MS in board.js. */
+#splash, #clock, #clock-local, .stage, #atc-badge, #wx-legend, #wx-metar, #map-menu, #zoom-pick, #track-panel, #track-kbd, #settings, #alert { filter: brightness(var(--k)); }
+html.fade #clock, html.fade #clock-local, html.fade .stage { transition: opacity 1.2s ease, filter 20s linear; }
+html.fade #atc-badge, html.fade #wx-legend, html.fade #wx-metar, html.fade #map-menu, html.fade #zoom-pick, html.fade #track-panel, html.fade #track-kbd, html.fade #settings, html.fade #alert { transition: filter 20s linear; }
+html, body {
+  width: 1920px; height: 1080px;
+  background: #000; color: var(--fg);   /* below peak yellow to ease OLED load */
+  font-family: "Helvetica Neue", Arial, sans-serif; overflow: hidden;
+}
+body { overflow: visible; }   /* clip at the screen only: the drift moves body, and its own clip would cut the map's bleed */
+
+.keepalive {
+  position: fixed; right: 0; bottom: 0;
+  width: 2px; height: 2px; opacity: 0.01; z-index: -1; pointer-events: none;
+}
+
+#clock {
+  position: fixed; top: 30px; right: 54px;
+  font-size: 46px; font-weight: 700; letter-spacing: 4px; color: var(--dim);  /* static: same as column headers */
+  transition: opacity 1.2s ease;   /* smooth fade for the periodic OLED wash */
+}
+
+/* Away from YVR: the airport's local time, small, under ours ("+1": a day ahead of Vancouver). */
+#clock-local sup { font-size: 14px; margin-left: 4px; }
+#clock-local {
+  position: fixed; top: 86px; right: 56px;
+  font-size: 20px; font-weight: 700; letter-spacing: 3px; color: var(--dim);
+  transition: opacity 1.2s ease;
+}
+
+.stage {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  padding: 0 48px; height: 100%;
+  transition: opacity 1.2s ease;   /* smooth fade for the periodic OLED wash */
+}
+/* Launch splash: the window icon and name, over everything until it fades. */
+#splash { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 40px;
+  color: var(--fg); transition: opacity 0.8s ease; }
+#splash.gone { opacity: 0; }
+#splash svg { width: 110px; height: 154px; }
+#splash .name { font-size: 64px; font-weight: 800; letter-spacing: 18px; padding-left: 18px; }   /* padding: the last letter's spacing, so it centres */
+#mode-title {
+  font-size: 44px; font-weight: 800; letter-spacing: 12px;
+  color: var(--fg); margin-bottom: 34px; text-transform: uppercase;
+}
+.frame { display: flex; flex-direction: column; align-items: flex-start; position: relative; z-index: 1; }   /* centred block, title on the board's left edge */
+/* Full-screen map page; inside .stage so the OLED blackout fades it too. */
+.map { display: none; position: fixed; left: -16px; top: -8px; width: 1952px; height: 1096px; z-index: 0; }   /* map.js BLEED_X/Y */
+.board { display: flex; flex-direction: column; gap: 8px; }
+
+.row { display: flex; gap: 16px; }
+.row.header { margin-bottom: 14px; }
+.col { display: flex; }
+.col.label {
+  color: var(--dim); font-size: 24px; font-weight: 700; letter-spacing: 3px;  /* static: dimmed */
+  display: flex; align-items: center;
+}
+#board-canvas { display: block; }   /* tile grid is drawn by board.js */
+
+#atc-badge {
+  display: none; position: fixed; right: 54px; bottom: 48px; z-index: 2;
+  align-items: center; gap: 12px; color: var(--dim);
+  font-size: 28px; font-weight: 700; letter-spacing: 2px;
+}
+
+/* Weather legend: top centre, on the clock's line; only while radar shows. */
+#wx-legend {
+  display: none; position: fixed; top: 30px; left: 50%; transform: translateX(-50%); height: 53px;
+  align-items: center; color: var(--dim); font-size: 22px; font-weight: 700; letter-spacing: 3px; z-index: 2;
+}
+#wx-legend i { display: inline-block; width: 150px; height: 14px; border-radius: 7px; margin: 0 40px 0 14px; opacity: 0.8; }
+#wx-legend i:last-child { margin-right: 0; }
+#wx-legend > * { transition: opacity 1.5s ease; }   /* on the children: the parent's transition is the brightness wash's */
+#wx-legend.gone > * { opacity: 0; }
+/* METAR: top left like the tracker's panel (hidden while tracking); WEATHER > INFO. */
+/* API errors (js/errors.js): above the top-left panels, the clock's colour. */
+#api-error { display: none; position: fixed; left: 56px; top: 8px; z-index: 6; color: var(--dim); font-size: 20px; font-weight: 700; letter-spacing: 3px; white-space: nowrap; filter: brightness(var(--k)); }
+#wx-metar {
+  display: none; position: fixed; left: 56px; top: 34px; z-index: 2;
+  color: var(--dim); font-size: 22px; font-weight: 700; letter-spacing: 3px; line-height: 1.6; white-space: nowrap;   /* size as #track-panel, colour as #clock */
+}
+
+/* Map menu (OK on the map): icon + ON/OFF per option, bottom right; hides after 7s idle. */
+#map-menu {
+  display: none; position: fixed; right: 54px; bottom: 48px; z-index: 3; gap: 8px; align-items: center;
+  color: var(--dim); font-size: 22px; font-weight: 700; letter-spacing: 2px;
+}
+/* ZOOM's 1-5 row: floats above the menu in the menu's own style, right-aligned with it (five labels don't fit centred). */
+#zoom-pick {
+  display: none; position: fixed; right: 54px; bottom: 112px; z-index: 3; gap: 8px; align-items: center;
+  color: var(--dim); font-size: 22px; font-weight: 700; letter-spacing: 2px; white-space: nowrap;
+}
+#zoom-pick .lvl { display: flex; align-items: center; justify-content: center; gap: 10px; min-width: 200px; padding: 0 10px; transform: scale(0.8); opacity: 0.55; }
+#zoom-pick .lvl.focus { transform: none; opacity: 1; color: var(--fg); }
+#map-menu .item { display: flex; align-items: center; justify-content: center; gap: 10px; width: 290px; white-space: nowrap; }   /* fixed slots: the carousel doesn't jitter */
+/* Carousel: the middle option full size and brighter, its neighbours smaller and fainter. */
+#map-menu .item { transform: scale(0.8); opacity: 0.55; }
+#map-menu .item.focus { transform: none; opacity: 1; color: var(--fg); }   /* the planes' colour */
+#map-menu .item.off { opacity: 0.3; }               /* nothing to do here (radio N/A) */
+#map-menu .item.focus.off { opacity: 0.6; }
+/* Each left/right press slides the row in from the side it came from. */
+#map-menu.slide-r { animation: menu-r 0.22s ease-out; }
+#map-menu.slide-l { animation: menu-l 0.22s ease-out; }
+@keyframes menu-r { from { transform: translateX(70px); opacity: 0.6; } to { transform: none; opacity: 1; } }
+@keyframes menu-l { from { transform: translateX(-70px); opacity: 0.6; } to { transform: none; opacity: 1; } }
+
+/* Flight tracker: plane data top left, in the column headers' colour (as TIME). */
+#track-panel {
+  display: none; position: fixed; left: 56px; top: 34px; z-index: 2;
+  color: var(--dim); font-size: 22px; font-weight: 700; letter-spacing: 3px; line-height: 1.6;
+}
+#track-panel .big { font-size: 34px; letter-spacing: 5px; margin-bottom: 4px; }
+#track-panel .big small { font-size: 20px; letter-spacing: 3px; margin-left: 14px; }
+
+/* Tracker keyboard: centred, keys drawn like the board's flap tiles. */
+#track-kbd {
+  display: none; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4;
+  flex-direction: column; align-items: center; gap: 10px; padding: 32px 40px;
+  background: rgba(0, 0, 0, 0.88); border-radius: 10px;
+}
+#track-kbd .entry, #track-kbd .keys { display: flex; gap: 8px; }
+#track-kbd .entry { margin-bottom: 4px; }
+#track-kbd .msg { color: var(--dim); font-size: 20px; font-weight: 700; letter-spacing: 3px; margin-bottom: 14px; }
+#track-kbd .key {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  width: 64px; height: 84px; border-radius: 4px;
+  background: linear-gradient(#191919, #111111 50%, #0d0d0d 50%, #121212);
+  color: var(--fg); font-size: 44px; font-weight: 700;
+}
+#track-kbd .key::after { content: ""; position: absolute; left: 0; right: 0; top: calc(50% - 1.5px); height: 3px; background: #000; }   /* the flap split */
+#track-kbd .keys .key { opacity: 0.6; }
+#track-kbd .key.wide { width: 136px; font-size: 24px; letter-spacing: 2px; }
+#track-kbd .key.full { width: 712px; height: 60px; margin-top: 10px; font-size: 24px; letter-spacing: 4px; }   /* 10 keys + 9 gaps */
+#track-kbd .key.focus { opacity: 1; outline: 2px solid var(--fg); outline-offset: 3px; }
+#track-kbd .key.cursor { outline: 2px solid var(--dim); outline-offset: 3px; }
+#track-kbd .entry .key.ghost { color: var(--dim); }   /* last tracked: typing replaces it */
+#track-kbd.long .entry { gap: 4px; }
+#track-kbd.long .entry .key { width: 26px; height: 44px; font-size: 24px; }   /* 24 tiles across the keys' 712px */
+
+/* SETTINGS: a list in the keyboard's panel style; value on the right, focus outlined. */
+#settings {
+  display: none; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4;
+  flex-direction: column; gap: 6px; width: 860px; padding: 32px 40px;
+  background: rgba(0, 0, 0, 0.96); border-radius: 10px; font-weight: 700; letter-spacing: 3px;   /* over the busy board too */
+}
+#settings .title { color: var(--dim); font-size: 22px; letter-spacing: 6px; margin-bottom: 14px; }
+#settings .row { display: flex; justify-content: space-between; align-items: center; gap: 24px; padding: 16px 20px; border-radius: 4px;
+  background: linear-gradient(#191919, #111111 50%, #0d0d0d 50%, #121212); color: var(--fg); font-size: 28px; opacity: 0.6; white-space: nowrap; }
+#settings .row .val { color: var(--dim); overflow: hidden; text-overflow: ellipsis; }
+#settings .row.focus { opacity: 1; outline: 2px solid var(--fg); outline-offset: 3px; }
+#settings .row.focus .val { color: var(--fg); }   /* focus: the planes' colour, no brighter */
+#settings .bar { display: inline-flex; gap: 6px; }
+#settings .bar i { width: 22px; height: 12px; border-radius: 2px; background: currentColor; opacity: 0.25; }
+#settings .bar i.on { opacity: 1; }
+
+/* Alert bar (rare / military nearby, emergency squawks anywhere): along the bottom
+   on any screen, fading up out of black; slides up when it arrives. */
+#alert {
+  display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 5;
+  flex-direction: row; align-items: center; gap: 40px; padding: 44px 56px 36px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.97) 62%, rgba(0, 0, 0, 0));
+  color: var(--dim); font-weight: 700; letter-spacing: 3px; white-space: nowrap;
+  animation: alert-in 0.4s ease-out;
+}
+#alert .title { color: var(--fg); font-size: 30px; letter-spacing: 6px; }
+#alert .info { flex: 1; font-size: 22px; overflow: hidden; text-overflow: ellipsis; }
+#alert .btns { display: flex; gap: 14px; }
+#alert .btn { padding: 8px 22px; border-radius: 4px; font-size: 22px; opacity: 0.55; border: 2px solid transparent; }
+#alert .btn.focus { opacity: 1; color: var(--fg); border-color: var(--fg); }
+#alert.emergency .title { color: #c8432a; }
+@keyframes alert-in { from { transform: translateY(100%); opacity: 0; } }

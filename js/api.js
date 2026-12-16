@@ -1,0 +1,1156 @@
+// FlightBoard data layer: YVR's own flight board (full scheduled + departed/
+// arrived rows, with times/gates/status), enriched with live altitude from
+// adsb.fi when an in-air aircraft matches a flight by number. Both free, no key.
+// Exposes window.FlightAPI.{normalizeYvr, getBoard}.
+(function () {
+  "use strict";
+
+  // Neither API sends permissive CORS, so route both through dev-proxy.js
+  // locally. The TV widget (access origin="*") hits them directly.
+  // shortcut: localhost check; drop if hosted on a web origin needing a proxy.
+  var LOCAL = typeof location !== "undefined" && location.hostname === "localhost";
+  var YVR_BASE  = LOCAL ? "http://localhost:3002/yvr"  : "https://www.yvr.ca/en/_api/Flights";
+  // adsb.fi: the same readsb JSON as adsb.lol (whose keyless tier is 500 calls/day per home IP, gone in 2h),
+  // about 1 call/s per IP, so every call goes through adsb(), spaced ADSB_GAP_MS apart.
+  var ADSB_BASE = LOCAL ? "http://localhost:3002/adsb" : "https://opendata.adsb.fi/api";
+  var ADSB_GAP_MS = 1100, adsbNext = 0;
+  function adsb(path) {   // -> Promise<aircraft[]>
+    var now = Date.now(), at = Math.max(now, adsbNext);
+    adsbNext = at + ADSB_GAP_MS;
+    return new Promise(function (res) { setTimeout(res, at - now); })
+      .then(function () { return fetch(ADSB_BASE + path); })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+      .then(function (j) { return (j && (j.aircraft || j.ac)) || []; });
+  }
+  var PELYR_BASE = LOCAL ? "http://localhost:3002/pelyr" : "https://api.pelyr.com";
+  var ADSBDB_BASE = "https://api.adsbdb.com/v0";   // sends CORS *, no proxy needed
+
+  // The airport the board shows. YVR uses yvr.ca; any other uses AeroDataBox
+  // (js/schedule.js). Picked on the map, remembered across restarts.
+  var YVR = { iata: "YVR", icao: "CYVR", lat: 49.1947, lon: -123.1792, city: "VANCOUVER" };
+  var active = loadActive() || YVR;
+  function loadActive() {
+    try { var a = JSON.parse(window.localStorage.getItem("airport")); return a && a.iata && a.lat != null ? a : null; } catch (e) { return null; }
+  }
+  function saveActive() { try { window.localStorage.setItem("airport", JSON.stringify(active)); } catch (e) {} }
+  function isHome() { return active.iata === YVR.iata; }
+  // Switching airport drops everything learned about the last one's flights.
+  function setAirport(ap) {
+    active = ap.iata === YVR.iata ? YVR : { iata: ap.iata, icao: ap.icao, lat: ap.lat, lon: ap.lon, city: ap.city, offsetMin: ap.offsetMin };
+    saveActive();
+    lastLive = null; landed = {}; onFinal = {}; tookOff = {}; exact = {}; yvrNos = {}; boardCodes = {};
+  }
+
+  // IATA -> city, from js/airports.js (OpenFlights data, ~6000 airports). Used
+  // to name live rows that have no matching YVR board row. Falls back to the
+  // raw code if airports.js didn't load or the code is unknown.
+  var CITY_BY_IATA = (typeof window !== "undefined" && window.CITY_BY_IATA) || {};
+
+  function cfg() {
+    var c = (typeof window !== "undefined" && window.FLIGHT_CONFIG) || {};
+    return {
+      rows: c.rows || 10,
+      distNm: c.distNm || 40,
+      utcOffsetMin: c.utcOffsetMin != null ? c.utcOffsetMin : -420,
+      pelyrKey: c.pelyrKey || ""
+    };
+  }
+
+  // Times live on one "Vancouver wall clock" scale, independent of the TV's
+  // timezone: YVR's naive strings are read as if UTC, and "now" is the TV's
+  // (network-synced) UTC clock shifted by the configured offset. getUTC*() on
+  // these values gives Vancouver wall time.
+  function naiveMs(s) { return new Date(s + "Z").getTime(); }
+  function vanNowMs() { return Date.now() + cfg().utcOffsetMin * 60000; }   // the room's clock (day/night theme)
+  // The active airport's wall clock: board times are local to it. Until its
+  // schedule gives the real offset, guessed from longitude.
+  function localOffsetMin() {
+    if (isHome()) return cfg().utcOffsetMin;
+    return active.offsetMin != null ? active.offsetMin : Math.round(active.lon / 15) * 60;
+  }
+  function localNowMs() { return Date.now() + localOffsetMin() * 60000; }
+
+  // "2026-12-11T10:35:00" -> "10:35" (local wall time as given by YVR).
+  function hhmm(t) {
+    if (!t) return "";
+    var m = /T(\d\d):(\d\d)/.exec(t);
+    return m ? m[1] + ":" + m[2] : "";
+  }
+
+  // YVR flight object -> board row. dir from FlightType (D/A). Once a flight has
+  // departed/arrived, YVR overloads FlightEstimatedTime to the ACTUAL time.
+  // The TIME column (and the sort) follows it either way: latest estimate, then actual.
+  function normalizeYvr(f) {
+    f = f || {};
+    var sched = f.FlightScheduledTime, est = f.FlightEstimatedTime;
+    var st = (f.FlightStatus || "").toUpperCase();
+    var done = st.indexOf("DEPART") === 0 || st.indexOf("ARRIV") === 0;
+    var shownTime = est || sched;
+    return {
+      time: hhmm(shownTime),
+      estimated: (!done && est && est !== sched) ? hhmm(est) : "",
+      flightNo: f.FlightNumber || "",
+      carrier: f.FlightCarrier || "",
+      city: f.FlightCity || "",
+      code: f.FlightAirportCode || "",   // other-end IATA, for codeshare matching
+      gate: f.FlightGate || "",
+      status: st,
+      dir: f.FlightType === "A" ? "arr" : "dep",
+      _sched: shownTime || ""            // sort key follows the shown time
+    };
+  }
+
+  // Day window [today 00:00, tomorrow 00:00) on Vancouver's calendar, in the
+  // naive format the feed filters on.
+  function clockOf(ms) {   // Vancouver-scale ms -> "HH:MM"
+    var d = new Date(ms);
+    return String(d.getUTCHours()).padStart(2, "0") + ":" + String(d.getUTCMinutes()).padStart(2, "0");
+  }
+
+  function dayWindow(nowMs) {
+    var d = new Date(nowMs);
+    var day = function (x) {
+      return x.getUTCFullYear() + "-" + String(x.getUTCMonth() + 1).padStart(2, "0") + "-" +
+             String(x.getUTCDate()).padStart(2, "0") + "T00:00:00";
+    };
+    return { start: day(d), end: day(new Date(nowMs + 86400000)) };
+  }
+
+  function yvrFetch(type) {  // "D" or "A"
+    var w = dayWindow(vanNowMs());
+    var filter = "((FlightScheduledTime gt DateTime'" + w.start + "' and FlightScheduledTime lt DateTime'" + w.end +
+      "' and FlightType eq '" + type + "') or (FlightEstimatedTime gt DateTime'" + w.start +
+      "' and FlightEstimatedTime lt DateTime'" + w.end + "' and FlightType eq '" + type + "'))";
+    var url = YVR_BASE + "?$filter=" + encodeURIComponent(filter) + "&$orderby=" + encodeURIComponent("FlightScheduledTime asc");
+    return fetch(url, { headers: { "x-requested-with": "XMLHttpRequest" } })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+      .then(function (j) { return (yvrLast[type] = dropCodeshares(j.value || []).map(normalizeYvr)); })
+      .catch(function (e) { console.warn("YVR " + type + " failed:", e); return yvrLast[type] || []; });   // a blip keeps the last good list, not an empty board
+  }
+  var yvrLast = {};
+
+  // Build the set of aircraft airborne near YVR that are arriving at or
+  // departing from YVR, via adsbdb callsign->route. Returns live rows with
+  // altitude + phase, keyed by IATA flight number for merging with YVR rows.
+  // adsbdb lookups are cached by callsign across refreshes.
+  var routeCache = {};  // callsign -> {iata, origin, dest} | null (no route)
+
+  // YVR lists a codeshare once per marketing carrier (UA369, AC3576, NH7394...
+  // all one plane). Same time/airport/gate/aircraft = same flight; keep the
+  // lowest FlightID, which is the operating carrier the live callsign matches.
+  function dropCodeshares(raw) {
+    var best = {};
+    raw.forEach(function (v) {
+      var k = [v.FlightScheduledTime, v.FlightAirportCode, v.FlightGate, v.FlightAircraftType].join("|");
+      if (!best[k] || Number(v.FlightID) < Number(best[k].FlightID)) best[k] = v;
+    });
+    return raw.filter(function (v) {
+      return best[[v.FlightScheduledTime, v.FlightAirportCode, v.FlightGate, v.FlightAircraftType].join("|")] === v;
+    });
+  }
+
+  function lookupRoute(cs) {
+    if (cs in routeCache) return Promise.resolve(routeCache[cs]);
+    if (!/^[A-Z0-9]{4,8}$/i.test(cs || "")) { routeCache[cs] = null; return Promise.resolve(null); }   // adsbdb answers 400 "invalid callsign" outside 4-8
+    return fetch(ADSBDB_BASE + "/callsign/" + encodeURIComponent(cs))
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+      .then(function (j) {
+        var fr = j && j.response && j.response.flightroute;
+        var end = function (a) { return a ? { lat: a.latitude, lon: a.longitude, city: a.municipality || a.name || "" } : null; };
+        routeCache[cs] = fr ? {
+          iata: withAirline(fr.callsign_iata || "", fr.airline && fr.airline.iata),
+          origin: (fr.origin && fr.origin.iata_code) || "",
+          dest: (fr.destination && fr.destination.iata_code) || "",
+          from: end(fr.origin), to: end(fr.destination),            // for the tracker
+          airline: (fr.airline && fr.airline.name) || ""
+        } : null;
+        return routeCache[cs];
+      })
+      .catch(function () { routeCache[cs] = null; return null; });
+  }
+
+  // Some carriers fly on the registration as callsign (Pacific Coastal:
+  // "CGPCW"), so there is no route to look up; the aircraft's operator is.
+  // shortcut: only carriers seen doing this at YVR; add ICAO->IATA pairs as found.
+  var OPERATOR_IATA = { PCO: "8P" };
+  var operatorCache = {};
+  function lookupOperator(reg) {
+    if (reg in operatorCache) return Promise.resolve(operatorCache[reg]);
+    return fetch(ADSBDB_BASE + "/aircraft/" + encodeURIComponent(reg))
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+      .then(function (j) {
+        var ac = j && j.response && j.response.aircraft;
+        return (operatorCache[reg] = (ac && OPERATOR_IATA[ac.registered_owner_operator_flag_code]) || null);
+      })
+      .catch(function () { return (operatorCache[reg] = null); });
+  }
+
+  function phaseOf(vr) {
+    if (vr == null) return "";
+    if (vr < -300) return "DESCEND";
+    if (vr > 300) return "ASCEND";
+    return "CRUISE";
+  }
+
+  // One aircraft on a YVR route -> its live {phase, alt}, or null to let the
+  // YVR row show instead. Anything airborne shows its altitude; at/near zero
+  // (baro reads around 0 or below on the runway) an arrival is ARRIVED.
+  function liveState(a, isArr) {
+    var dst = a.dst == null ? 9999 : a.dst;
+    var down = a.alt_baro === "ground" || a.alt_baro < (isArr ? 100 : 1);   // departures: airborne as soon as > 0ft
+    if (down) {
+      var moving = a.alt_baro !== "ground" || (a.gs || 0) >= 5;   // rollout/taxi-in, not parked
+      if (!moving || dst >= 5) return null;
+      return { phase: isArr ? "ARRIVED" : "DEPARTING", alt: ktStr(a.gs), ground: true };   // rollout/taxi-in, taxi-out/takeoff roll
+    }
+    var vr = a.baro_rate == null ? 0 : a.baro_rate;
+    return { phase: !isArr && a.alt_baro <= 500 ? "ASCEND" : phaseOf(vr), alt: ftStr(a.alt_baro), final: isArr && dst < 8 && a.alt_baro < 3000,
+             climbOut: !isArr && a.alt_baro < 2000 && vr > 0 };
+  }
+
+  // Transponders often go quiet once a plane parks, minutes before YVR flips
+  // it to ARRIVED, and YVR's receivers barely see ground traffic. So an arrival
+  // last seen on short final that drops out counts as ARRIVED, and those rows
+  // are remembered for a while instead of falling back to a stale ON TIME.
+  var landed = {}, onFinal = {};
+  var LANDED_KEEP_MS = 20 * 60000;
+  function keepLanded(arr, now) {
+    var live = {};
+    arr.forEach(function (r) {
+      live[r.flightNo] = true;
+      if (r.phase !== "ARRIVED") return;
+      var first = landed[r.flightNo] ? landed[r.flightNo].first : now;   // touchdown = first time seen down
+      r.actualMs = first;
+      landed[r.flightNo] = { row: r, at: now, first: first };
+    });
+    Object.keys(onFinal).forEach(function (k) {
+      if (!live[k] && !landed[k]) {
+        landed[k] = { row: Object.assign({}, onFinal[k], { phase: "ARRIVED", alt: "", actualMs: now }), at: now, first: now };
+      }
+    });
+    onFinal = {};
+    arr.forEach(function (r) { if (r._final) onFinal[r.flightNo] = r; });
+    Object.keys(landed).forEach(function (k) {
+      if (now - landed[k].at > LANDED_KEEP_MS) delete landed[k];
+      else if (!live[k]) { var row = landed[k].row; arr.push(row._roll ? Object.assign({}, row, { alt: "", _roll: null }) : row); }   // gone quiet: speed unknown
+    });
+    return arr;
+  }
+
+  // Takeoff time = when a departure is first seen climbing out low, wound
+  // back along its climb rate to 0ft. Joined later than that (already high),
+  // there is no stamp and YVR's time stays.
+  var tookOff = {};
+  function stampTakeoffs(dep, now) {
+    dep.forEach(function (r) {
+      if (!(r.flightNo in tookOff) && r._climbOut) tookOff[r.flightNo] = now - sinceLiftoff(r._climb);
+      if (tookOff[r.flightNo]) r.actualMs = tookOff[r.flightNo];
+    });
+    Object.keys(tookOff).forEach(function (k) { if (now - tookOff[k] > 3 * 3600000) delete tookOff[k]; });
+    Object.keys(exact).forEach(function (k) { if (now - exact[k] > 3 * 3600000) delete exact[k]; });
+    return dep;
+  }
+  function sinceLiftoff(cl) { return cl && cl.vr > 0 ? Math.min(120000, Math.max(0, cl.alt) / cl.vr * 60000) : 0; }
+
+  // Exact touchdown/liftoff moments the board saw between refreshes (by
+  // aircraft hex, Vancouver ms): they beat the refresh-time stamps.
+  var exact = {};
+  function markActual(hex, ms) { if (hex && !(exact[hex] <= ms)) exact[hex] = ms; }
+  function applyExact(rows, done) {
+    rows.forEach(function (r) {
+      var e = r.hex && exact[r.hex];
+      if (e && done(r) && !(r.actualMs <= e)) r.actualMs = e;
+    });
+    return rows;
+  }
+
+  // -> { dep: [liveRow], arr: [liveRow] }, liveRow keyed for merge.
+  // adsb.fi rate-limits (429), and switching boards quickly would ask again
+  // each time: a result under REUSE_MS old is reused, and on failure the last
+  // good one (under STALE_MS) stands in, so live rows don't vanish.
+  var REUSE_MS = 10000, STALE_MS = 3 * 60000, lastLive = null;
+  function liveFlights() {
+    var now = Date.now();
+    if (lastLive && now - lastLive.at < REUSE_MS) return Promise.resolve(lastLive.data);
+    return fetchLive().then(function (d) {
+      if (d) lastLive = { at: Date.now(), data: d };
+      else if (lastLive && Date.now() - lastLive.at < STALE_MS) return lastLive.data;
+      return d;
+    });
+  }
+  // One adsb.fi area fetch around the active airport serves the board, the
+  // board's quick fixes, the map, the tracker (planes in it) and the alerts:
+  // a result under AREA_REUSE_MS old is shared, and callers asking while one
+  // is in flight wait for it. Each aircraft is stamped _at (fetch time).
+  var AREA_NM = 100, AREA_REUSE_MS = 9000, area = null;   // {key, at, ac, p}
+
+  // Where each aircraft has been, as far as we saw it (adsb.lol's own traces are for
+  // browsers on its map, not apps): a point per TRAIL_STEP_NM, capped, for the tracker.
+  var TRAIL_STEP_NM = 1.5, TRAIL_MAX = 150, TRAIL_MS = 45 * 60000, trails = {};   // hex -> {t, pts: [[lat, lon]...]}
+  function addTrail(hex, lat, lon, now) {
+    if (!hex || lat == null || lon == null) return;
+    var tr = trails[hex] || (trails[hex] = { t: now, pts: [] }), last = tr.pts[tr.pts.length - 1];
+    tr.t = now;
+    if (last) {
+      var dy = (lat - last[0]) * 60, dx = (lon - last[1]) * 60 * Math.cos(lat * Math.PI / 180);
+      if (dx * dx + dy * dy < TRAIL_STEP_NM * TRAIL_STEP_NM) return;
+    }
+    tr.pts.push([lat, lon]);
+    if (tr.pts.length > TRAIL_MAX) tr.pts.shift();
+  }
+  function pruneTrails(now) { Object.keys(trails).forEach(function (h) { if (now - trails[h].t > TRAIL_MS) delete trails[h]; }); }
+  function areaAc() {
+    var ap = active, key = ap.lat + "," + ap.lon;
+    if (area && area.key === key) {
+      if (area.p) return area.p;
+      if (Date.now() - area.at < AREA_REUSE_MS) return Promise.resolve(area.ac);
+    }
+    var a = { key: key, at: 0, ac: null, p: null };
+    a.p = adsb("/v2/lat/" + ap.lat + "/lon/" + ap.lon + "/dist/" + AREA_NM)
+      .then(function (list) {
+        var at = Date.now();
+        a.ac = list; a.ac.forEach(function (x) { x._at = at; addTrail(x.hex, x.lat, x.lon, at); });
+        pruneTrails(at);
+        a.at = at; a.p = null; return a.ac;
+      }, function (e) { if (area === a) area = null; throw e; });
+    area = a;
+    return a.p;
+  }
+  function within(nm) { return function (a) { return a.dst == null || a.dst <= nm; }; }
+  function fetchLive() {
+    var c = cfg();
+    return areaAc()
+      .then(function (ac) {
+        var j = { ac: ac.filter(within(c.distNm)) };
+        var air = (j.ac || []).filter(function (a) {
+          // ground only while moving (rollout/taxi-in), not parked at a gate
+          return (a.flight || "").trim() && a.alt_baro != null && (a.alt_baro !== "ground" || (a.gs || 0) >= 5);
+        });
+        return Promise.all(air.map(function (a) {
+          var cs = (a.flight || "").trim();
+          return lookupRoute(cs).then(function (route) {
+            if (route || !a.r) return { a: a, cs: cs, route: route };
+            return lookupOperator(a.r).then(function (carrier) { return { a: a, cs: cs, route: null, carrier: carrier }; });
+          });
+        }));
+      })
+      .catch(function (e) { console.warn("live flights failed:", e); return null; });
+  }
+
+  // Live aircraft -> {dep, arr} board rows. Direction comes from the route
+  // database, but its routes go stale (ACA119 listed YYZ->YYC while flying
+  // YYZ->YVR), so when it says "not YVR" and YVR's own list has that flight
+  // number today, YVR's list wins. No route + known operator: climb/descent.
+  // The route database also reuses a callsign across legs (Ryanair's RYR6MQ listed
+  // DUB->X while flying X->DUB): a "departure" descending low is an arrival, and
+  // that call sticks to the aircraft through landing, when the climb/descent is gone.
+  var turned = {}, TURNED_KEEP_MS = 30 * 60000;
+
+  // Go-arounds and holds, from each arrival's recent fixes (one per live fetch,
+  // about a minute apart, so turns can't be followed: a hold is a plane that
+  // stays put, high and level, for minutes).
+  // shortcut: thresholds guessed from typical approaches/holds, tune on real ones.
+  var GA_LOW_FT = 1500, GA_NEAR_NM = 8, GA_CLIMB_FT = 500, GA_WINDOW_MS = 5 * 60000;
+  var HOLD_MIN_FT = 4000, HOLD_SPAN_MS = 6 * 60000, HOLD_WINDOW_MS = 9 * 60000, HOLD_RADIUS_NM = 7, HOLD_LEVEL_FT = 2000;
+  var tracks = {};   // hex -> [{t, alt, vr, lat, lon, dst}]
+  function remember(hex, f, now) {
+    var h = tracks[hex] || (tracks[hex] = []);
+    if (!h.length || f.t - h[h.length - 1].t >= 5000) h.push(f);
+    while (h.length && now - h[0].t > HOLD_WINDOW_MS) h.shift();
+    Object.keys(tracks).forEach(function (k) { var x = tracks[k]; if (!x.length || now - x[x.length - 1].t > HOLD_WINDOW_MS) delete tracks[k]; });
+    return h;
+  }
+  // -> "GO AROUND" | "HOLDING" | null, from fixes oldest first (the last is now).
+  function manoeuvre(h, now) {
+    var cur = h[h.length - 1];
+    if (!cur || cur.alt == null) return null;
+    var low = null;
+    h.forEach(function (f) { if (now - f.t <= GA_WINDOW_MS && f.alt < GA_LOW_FT && f.dst < GA_NEAR_NM && f.vr <= 0 && (!low || f.alt < low.alt)) low = f; });
+    if (low && low !== cur && cur.alt >= low.alt + GA_CLIMB_FT && cur.vr > -300) return "GO AROUND";
+    if (now - h[0].t < HOLD_SPAN_MS) return null;
+    var lat = 0, lon = 0, lo = Infinity, hi = -Infinity;
+    h.forEach(function (f) { lat += f.lat / h.length; lon += f.lon / h.length; lo = Math.min(lo, f.alt); hi = Math.max(hi, f.alt); });
+    var k = Math.cos(lat * Math.PI / 180);
+    var r = Math.max.apply(null, h.map(function (f) { var dy = (f.lat - lat) * 60, dx = (f.lon - lon) * 60 * k; return Math.sqrt(dx * dx + dy * dy); }));
+    return lo >= HOLD_MIN_FT && hi - lo <= HOLD_LEVEL_FT && r <= HOLD_RADIUS_NM ? "HOLDING" : null;
+  }
+  // Same flight number under another carrier's code (adsbdb "QX2262", YVR lists "AS2262"): that listed number, or "".
+  function sameNumber(no, nos) {
+    var num = (no || "").replace(/^\D+/, "");
+    if (!num) return "";
+    return Object.keys(nos).filter(function (k) { return k !== no && k.slice(-num.length) === num && /\D$/.test(k.slice(0, -num.length)); })[0] || "";
+  }
+  // Route says elsewhere but the plane plainly isn't: low and descending, pointed at the airport, or climbing
+  // straight out of it. "arr" | "dep" | "".
+  var PATH_DEG = 30, PATH_FT = 8000, PATH_ARR_NM = 30, PATH_DEP_NM = 15;
+  function pathOf(a, ap) {
+    if (a.lat == null || a.track == null || !(a.alt_baro < PATH_FT) || !ap) return "";
+    var k = Math.cos(ap.lat * Math.PI / 180), dx = (ap.lon - a.lon) * 60 * k, dy = (ap.lat - a.lat) * 60, nm = Math.sqrt(dx * dx + dy * dy);
+    var toAp = Math.atan2(dx, dy) * 180 / Math.PI, off = Math.abs(((a.track - toAp) % 360 + 540) % 360 - 180);   // 0: heading straight at it
+    var vr = a.baro_rate || 0;
+    if (vr < -300 && nm <= PATH_ARR_NM && off <= PATH_DEG) return "arr";
+    if (vr > 300 && nm <= PATH_DEP_NM && off >= 180 - PATH_DEG) return "dep";
+    return "";
+  }
+  // The flight number people know ("AC123"), the radio callsign only when there's none. Board and map both use it.
+  function codeOf(route, cs) { return route && /^\D/.test(route.iata) ? route.iata : cs || ""; }
+  function withAirline(no, airline) { return /^\d/.test(no) && airline ? airline + no : no; }   // adsbdb "3328": airline lost
+  function classify(resolved, depNos, arrNos, iata, now) {
+    var dep = [], arr = [];
+    Object.keys(turned).forEach(function (k) { if (now - turned[k] > TURNED_KEEP_MS) delete turned[k]; });
+    resolved.forEach(function (x) {
+      var route = x.route, isDep, isArr, vr0 = x.a.baro_rate || 0, viaYvr = false;
+      if (route) {
+        isDep = route.origin === iata; isArr = route.dest === iata;
+        if (!isDep && !isArr && route.iata) {
+          var inD = !!(depNos[route.iata] || sameNumber(route.iata, depNos)), inA = !!(arrNos[route.iata] || sameNumber(route.iata, arrNos));
+          if (inD && inA) { isArr = vr0 < 0; isDep = !isArr; } else { isDep = inD; isArr = inA; }
+          if (!isDep && !isArr) { var pa = pathOf(x.a, active); isArr = pa === "arr"; isDep = pa === "dep"; }
+          viaYvr = true;
+        }
+      } else if (x.carrier) {
+        isArr = vr0 < -250; isDep = vr0 > 250;
+      }
+      var tk = x.a.hex + " " + x.cs;
+      if (route && isDep && !isArr && x.a.alt_baro < 10000 && vr0 < -500) turned[tk] = now;
+      if (route && tk in turned && (isDep || isArr)) { isDep = false; isArr = true; turned[tk] = now; }
+      if (!isDep && !isArr) return;
+      var st = liveState(x.a, isArr);
+      if (!st) return;
+      if (isArr && !st.ground && x.a.lat != null) {
+        var mv = manoeuvre(remember(x.a.hex, { t: (x.a._at || now) - (x.a.seen || 0) * 1000, alt: x.a.alt_baro, vr: vr0, lat: x.a.lat, lon: x.a.lon, dst: x.a.dst == null ? 9999 : x.a.dst }, now), now);
+        if (mv) { st.phase = mv; st.final = false; if (mv === "GO AROUND") st.alt = ""; }   // GO AROUND fills the status tiles
+      }
+      (isDep ? dep : arr).push({
+        iata: route ? route.iata : "",              // merge key
+        flightNo: codeOf(route, x.cs),
+        cs: x.cs,
+        hex: x.a.hex,
+        place: route && !viaYvr ? (route.origin === iata ? route.dest : route.origin) : "",
+        carrier: x.carrier || "",
+        alt: st.alt,
+        phase: st.phase,
+        live: true,
+        _final: st.final,
+        _climbOut: st.climbOut,
+        _roll: st.ground ? { gs: x.a.gs || 0, t: (x.a._at || Date.now()) - (x.a.seen || 0) * 1000, hex: x.a.hex, phase: st.phase } : null,
+        _climb: st.alt && !st.ground ? { alt: x.a.alt_baro, vr: vr0, gs: x.a.gs, t: (x.a._at || Date.now()) - (x.a.seen || 0) * 1000, phase: st.phase, hex: x.a.hex } : null
+      });
+    });
+    return { dep: applyExact(stampTakeoffs(dep, now), function (r) { return !r._roll; }),
+             arr: applyExact(keepLanded(arr, now), function (r) { return r.phase === "ARRIVED"; }) };
+  }
+
+  // Merge: live rows first (enriched with YVR city/time/gate where the IATA
+  // flight number matches), then fill with YVR rows not already shown live.
+  // Takeoffs/touchdowns the board saw live, by schedule flight number: once the
+  // plane leaves ADS-B range its schedule row (fetched up to 8h ago for other
+  // airports) shows what happened instead of a stale ON TIME.
+  var seenDone = {}, SEEN_KEEP_MS = 3 * 3600000;
+  function mergeColumn(liveRows, yvrRows, n, nowMs) {
+    Object.keys(seenDone).forEach(function (k) { if (nowMs - seenDone[k].ms > SEEN_KEEP_MS) delete seenDone[k]; });
+    var yvrByNo = {};
+    var yvrByCs = {};
+    yvrRows.forEach(function (y) { if (y.flightNo) yvrByNo[y.flightNo] = y; if (y.callSign) yvrByCs[y.callSign] = y; });
+    var claimed = {};   // yvr flightNo already paired to a live row
+
+    // Match a live row to its YVR board row, best signal first:
+    //  1. exact flight number
+    //  2. digit suffix (adsbdb dropped the carrier: "610" -> "F8610")
+    //  3. codeshare fallback: same other-end airport code, scheduled nearest to
+    //     now (Jazz "QK320" from YQQ -> Air Canada "AC8320" from YQQ). Fuzzy, so
+    //     only used when 1 & 2 fail, and never reuses a row already claimed.
+    function matchYvr(lr) {
+      var c = lr.cs && yvrByCs[lr.cs];                 // 0. radio callsign, where the schedule lists it
+      if (c && !claimed[c.flightNo]) return c;
+      var y = yvrByNo[lr.iata];
+      if (y && !claimed[y.flightNo]) return y;
+
+      var num = (lr.iata || "").replace(/^\D+/, "");
+      if (num) {
+        var hits = yvrRows.filter(function (r) {
+          return r.flightNo && !claimed[r.flightNo] &&
+            r.flightNo.slice(-num.length) === num &&
+            /\D/.test(r.flightNo.slice(0, -num.length) || " ");
+        });
+        if (hits.length === 1) return hits[0];
+      }
+
+      if (lr.place) {
+        var best = null, bestDt = Infinity;
+        yvrRows.forEach(function (r) {
+          if (claimed[r.flightNo] || r.code !== lr.place || !r._sched) return;
+          var dt = Math.abs(naiveMs(r._sched) - nowMs);
+          if (dt < bestDt) { bestDt = dt; best = r; }
+        });
+        if (best && bestDt < 90 * 60000) return best;   // within 90 min of now
+      }
+
+      // 4. registration-callsign flights: that carrier's row nearest now.
+      if (lr.carrier) {
+        var cBest = null, cDt = Infinity;
+        yvrRows.forEach(function (r) {
+          if (claimed[r.flightNo] || !r._sched || (r.flightNo || "").indexOf(lr.carrier) !== 0) return;
+          var dt = Math.abs(naiveMs(r._sched) - nowMs);
+          if (dt < cDt) { cDt = dt; cBest = r; }
+        });
+        if (cBest && cDt < 90 * 60000) return cBest;
+      }
+      return null;
+    }
+
+    // Format live rows; each keeps a time sort key so the whole column can be
+    // ordered chronologically (like a real board), not split into blocks.
+    var shown = {}, live = [];
+    liveRows.forEach(function (lr) {
+      var y = matchYvr(lr);
+      if (!y && lr.carrier) return;   // registration callsign we can't place: skip, not "CGPCW"
+      if (y) claimed[y.flightNo] = true;
+      var no = y ? y.flightNo : lr.flightNo;   // prefer YVR's proper flight number
+      if (y && lr.actualMs) seenDone[no] = { ms: lr.actualMs, arr: lr.phase === "ARRIVED" };
+      live.push({
+        time: lr.actualMs ? clockOf(lr.actualMs) : (y ? y.time : ""),   // actual touchdown/takeoff if seen
+        flightNo: no,
+        city: y ? y.city : (CITY_BY_IATA[lr.place] || lr.place),  // name if known, else code
+        status: ((lr.phase || "") + " " + (lr.alt || "")).trim(),   // live: phase + altitude
+        _live: true,
+        _climb: lr._climb || null,   // lets the board tick the altitude between refreshes
+        _roll: lr._roll || null,     // departure on the ground: the board polls its ground speed
+        _hex: lr.hex,                // the map labels this aircraft with the board's code
+        _ms: lr.actualMs || ((y && y._sched) ? naiveMs(y._sched) : nowMs)  // unmatched live -> now
+      });
+      shown[no] = true;
+    });
+
+    // YVR filler rows (already arrived/departed + upcoming), with sort key.
+    var filler = windowNow(yvrRows, n, nowMs).filter(function (r) { return !shown[r.flightNo]; })
+      .map(function (r) {
+        var d = seenDone[r.flightNo];
+        if (d && d.arr === (r.dir === "arr") && r.status !== "DEPARTED" && r.status !== "ARRIVED")
+          return { time: clockOf(d.ms), flightNo: r.flightNo, city: r.city, status: d.arr ? "ARRIVED" : "DEPARTED", _live: false, _ms: d.ms };
+        return { time: r.time, flightNo: r.flightNo, city: r.city, status: r.status,
+                 _live: false, _ms: r._sched ? naiveMs(r._sched) : 0 };
+      });
+
+    // Live flights always get a row; YVR filler takes what's left, nearest to
+    // now first. Then one chronological order for the whole column.
+    var byTime = function (a, b) { return a._ms - b._ms; };
+    var keep = live.sort(byTime).slice(0, n);
+    filler.sort(function (a, b) { return Math.abs(a._ms - nowMs) - Math.abs(b._ms - nowMs); });
+    return keep.concat(filler.slice(0, n - keep.length)).sort(byTime);
+  }
+
+  // Keep the YVR filler relevant to "now": a few recently-past rows for
+  // context, then upcoming — not the first N of the whole day.
+  function windowNow(rows, n, nowMs) {
+    var past = n >= 10 ? 3 : 2;
+    rows = rows.slice().sort(function (a, b) { return a._sched < b._sched ? -1 : a._sched > b._sched ? 1 : 0; });   // by shown time: a delay moves a flight later
+    var firstUpcoming = rows.findIndex(function (r) {
+      return r._sched && naiveMs(r._sched) >= nowMs;
+    });
+    if (firstUpcoming < 0) firstUpcoming = rows.length;
+    var start = Math.max(0, Math.min(firstUpcoming - past, rows.length - n));
+    return rows.slice(start, start + n);
+  }
+
+  // Live status at `now` from the last fix, carried along the vertical rate:
+  // "DESCEND 2275FT" a few seconds later reads "DESCEND 2200FT". 25ft steps
+  // (ADS-B's own), never below 0.
+  // Altitudes under 100 are padded to 3 places so a countdown keeps "FT" in
+  // the same tiles: only the digits flip ("100FT" -> " 75FT").
+  function ftStr(alt) { return String(alt).padStart(3, " ") + "FT"; }
+  function liveStatus(cl, now) {
+    if (cl.phase === "GO AROUND") return cl.phase;
+    var alt = cl.alt + cl.vr * Math.max(0, now - cl.t) / 60000;
+    return cl.phase + " " + ftStr(Math.max(0, Math.round(alt / 25) * 25));
+  }
+
+  // On the ground: "DEPARTING  18KT" (15 tiles at 3-digit speeds), "ARRIVED 120KT";
+  // plain phase while the speed isn't known yet. With an acceleration (kt/s)
+  // the speed is carried along it for up to 15s past the fix, capped near liftoff.
+  var ROLL_MAX_KT = 180;
+  function ktStr(gs) { return String(Math.round(gs || 0)).padStart(3, " ") + "KT"; }
+  function rollStatus(roll, now) {
+    var gs = roll.gs;
+    if (gs != null && roll.acc > 0 && now != null) gs = Math.max(gs, Math.min(ROLL_MAX_KT, gs + roll.acc * Math.min(15000, Math.max(0, now - roll.t)) / 1000));
+    return roll.phase + (gs == null ? "" : " " + ktStr(gs));
+  }
+
+  // Fresh altitude fixes for everything in the area, by ICAO hex: one request
+  // however many planes the board is watching. -> {hex: {ground, alt, vr, gs, t}}
+  function freshFixes() {
+    return areaAc()
+      .then(function (ac) {
+        var out = {};
+        ac.forEach(function (a) {
+          if (!a.hex || a.alt_baro == null) return;
+          out[a.hex] = { ground: a.alt_baro === "ground", alt: a.alt_baro === "ground" ? 0 : a.alt_baro,
+                         vr: a.baro_rate || 0, gs: a.gs || 0, t: a._at - (a.seen || 0) * 1000 };
+        });
+        return out;
+      });
+  }
+
+  var yvrNos = {};      // today's YVR flight numbers from the last board fetch (the map uses them too)
+  var boardCodes = {};  // aircraft hex -> flight number as shown on the board
+  // Schedule rows [dep, arr] for the active airport: yvr.ca at home, else
+  // AeroDataBox (cached; empty when unavailable, so the board runs on live data).
+  function scheduleRows(ap) {
+    if (ap.iata === YVR.iata) return Promise.all([yvrFetch("D"), yvrFetch("A")]);
+    var src = typeof window !== "undefined" && window.FlightSchedule;
+    return (src ? src.get(ap) : Promise.resolve(null)).then(function (rec) {
+      if (!rec) return [[], []];
+      if (ap === active && rec.offsetMin != null && active.offsetMin !== rec.offsetMin) { active.offsetMin = rec.offsetMin; saveActive(); }
+      return [rec.dep, rec.arr];
+    });
+  }
+  function getBoard() {
+    var c = cfg(), ap = active;
+    return Promise.all([scheduleRows(ap), liveFlights()])
+      .then(function (res) {
+        if (ap !== active) return Promise.reject("airport changed");   // switched mid-fetch: drop it
+        var nowMs = localNowMs(), depYvr = res[0][0], arrYvr = res[0][1];
+        res = [depYvr, arrYvr, res[1]];
+        var nos = function (rows) { var o = {}; rows.forEach(function (r) { if (r.flightNo) o[r.flightNo] = true; }); return o; };
+        var dn = nos(depYvr), an = nos(arrYvr);
+        heldRows[ap.iata] = { dep: depYvr, arr: arrYvr };   // the tracker reads YVR's (not in localStorage) from here
+        yvrNos = Object.assign({}, dn, an);
+        var live = res[2] ? classify(res[2], dn, an, ap.iata, nowMs) : { dep: [], arr: [] };
+        var board = {
+          departures: mergeColumn(live.dep, depYvr, c.rows, nowMs),
+          arrivals: mergeColumn(live.arr, arrYvr, c.rows, nowMs)
+        };
+        boardCodes = {};
+        board.departures.concat(board.arrivals).forEach(function (r) { if (r._hex) boardCodes[r._hex] = r.flightNo; });
+        return board;
+      });
+  }
+
+  // Everything airborne around the airport, for the map: position, motion,
+  // a label (IATA flight number when known, else callsign/registration), and
+  // whether it's a YVR flight. Routes come from the same cache as the board.
+  var MAP_NM = 75;
+  // Ships from Pelyr's AIS API, filtered hard: the port and English Bay hold
+  // hundreds of tugs, barges and small craft. Kept: BC Ferries (by name),
+  // other passenger ships 100m+ (cruise), cargo/tankers 150m+; all only while
+  // under way (MIN_SOG), so docked, moored and anchored ships drop out. AIS type 60-69 passenger,
+  // 70-79 cargo, 80-89 tanker; nav_status 5 = moored.
+  var BC_FERRY = /^(COASTAL (RENAISSANCE|INSPIRATION|CELEBRATION)|SPIRIT OF |QUEEN OF |SALISH |ISLAND (DISCOVERY|AURORA|GWAWIS|KWIGWIS|NAGALIS|KWIXWELH|SKY)|BOWEN QUEEN|MAYNE QUEEN|SKEENA QUEEN|QUADRA QUEEN|QUINSAM|KAHLOKE|KLITSA|MALASPINA SKY|NORTHERN (EXPEDITION|ADVENTURE|SEA WOLF))/;
+  var MIN_SOG = 1;   // knots: anchored ships swing at ~0.1-0.5; below this they're parked
+  function shipKind(type, len, name, navStatus, sog) {
+    if (!(sog >= MIN_SOG)) return null;   // moving ships only: the port and anchorages are dense
+    var passenger = type >= 60 && type <= 69;
+    if (passenger && len >= 80 && BC_FERRY.test(name)) return "ferry";
+    if (passenger && len >= 100) return "cruise";
+    if (navStatus === 5 || len < 150) return null;
+    if (type >= 80 && type <= 89) return "tanker";
+    if (type >= 70 && type <= 79) return "cargo";
+    return null;
+  }
+  function toShip(v) {
+    var p = v.position, st = v.static || {};
+    if (!p || p.lat == null || p.lon == null) return null;
+    var name = (st.name || "").trim(), len = st.length || 0;
+    var kind = shipKind(st.type || 0, len, name, p.nav_status, p.sog);
+    if (!kind) return null;
+    var hdg = p.heading != null && p.heading < 360 ? p.heading : p.cog;   // 511 = no heading
+    return {
+      mmsi: v.mmsi, lat: p.lat, lon: p.lon, sog: p.sog || 0, cog: p.cog, heading: hdg,
+      t: p.ts ? Date.parse(p.ts) : Date.now(), kind: kind, length: len, name: name
+    };
+  }
+  function getShips(box) {
+    var key = cfg().pelyrKey;
+    if (!key) return Promise.resolve([]);
+    var url = PELYR_BASE + "/v1/vessels?bbox=" + [box.west, box.south, box.east, box.north].map(function (v) { return v.toFixed(4); }).join(",") + "&max=1000";
+    return fetch(url, { headers: { Authorization: "Bearer " + key } })
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+      .then(function (j) { return (j.vessels || []).map(toShip).filter(Boolean); });
+  }
+
+  // Radio callsign: ICAO prefix -> the airline's spoken name ("ACA119" ->
+  // "AIR CANADA 119"). Unknown prefixes/registrations stay as transmitted.
+  var TELEPHONY = {
+    ACA: "AIR CANADA", JZA: "JAZZ", ROU: "ROUGE", WJA: "WESTJET", WEN: "ENCORE", SWG: "SUNWING",
+    FLE: "FLAIR", TSC: "AIR TRANSAT", PCO: "PASCO", CJT: "CARGOJET", UAL: "UNITED", AAL: "AMERICAN",
+    DAL: "DELTA", ASA: "ALASKA", QXE: "HORIZON", SKW: "SKYWEST", JBU: "JETBLUE", SWA: "SOUTHWEST",
+    HAL: "HAWAIIAN", AMX: "AEROMEXICO", BAW: "SPEEDBIRD", AFR: "AIRFRANS", KLM: "KLM", DLH: "LUFTHANSA",
+    CPA: "CATHAY", CCA: "AIR CHINA", CES: "CHINA EASTERN", CSN: "CHINA SOUTHERN", EVA: "EVA",
+    CAL: "DYNASTY", JAL: "JAPAN AIR", ANA: "ALL NIPPON", KAL: "KOREAN AIR", AAR: "ASIANA",
+    PAL: "PHILIPPINE", QFA: "QANTAS", ANZ: "NEW ZEALAND", FJI: "PACIFIC", UAE: "EMIRATES",
+    THY: "TURKISH", SIA: "SINGAPORE", AIC: "AIR INDIA", FDX: "FEDEX", UPS: "UPS"
+  };
+  function spokenCallsign(cs) {
+    var m = /^([A-Z]{3})(\d\w*)$/.exec(cs || "");
+    return m && TELEPHONY[m[1]] ? TELEPHONY[m[1]] + " " + m[2] : (cs || "");
+  }
+
+  // The map's traffic is whatever is around the view's centre (panned, tracking,
+  // a far emergency): the shared airport area when it covers the view, else a
+  // fetch around the centre, kept in `far` so trackFix finds the tracked plane there.
+  var MAX_NM = 250;   // adsb.fi's largest radius
+  var far = null;   // {at, ac}
+  function aroundAc(at, nm) {
+    return adsb("/v2/lat/" + at.lat.toFixed(3) + "/lon/" + at.lon.toFixed(3) + "/dist/" + Math.ceil(nm))
+      .then(function (ac) {
+        var t = Date.now();
+        ac.forEach(function (x) { x._at = t; addTrail(x.hex, x.lat, x.lon, t); });
+        far = { at: t, ac: ac };
+        return ac;
+      });
+  }
+  function nmBetween(a, b) {
+    var dy = (a.lat - b.lat) * 60, dx = (a.lon - b.lon) * 60 * Math.cos(b.lat * Math.PI / 180);
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+  function inArea(c, nm, ap) { return nmBetween(c, ap) + nm <= AREA_NM; }
+  // c: the view's centre, nm: radius that covers the screen.
+  function getTraffic(c, nm) {
+    var ap = active;
+    nm = Math.min(nm || MAP_NM, MAX_NM); c = c || ap;
+    return (inArea(c, nm, ap) ? areaAc() : aroundAc(c, nm))
+      .then(function (all) {
+        // airborne, plus board flights moving on the ground (taxiing out / rolling); parked planes skipped
+        var ac = all.filter(function (a) {
+          return a.lat != null && a.lon != null && nmBetween(a, c) <= nm &&
+            !/^B/.test(a.category || "") &&   // gliders, balloons, parachutists, ultralights, drones: not drawn
+            (a.alt_baro !== "ground" || (boardCodes[a.hex] && (a.gs || 0) >= 5));
+        });
+        return Promise.all(ac.map(function (a) {
+          var cs = (a.flight || "").trim();
+          // routes (one adsbdb call per new callsign) only near the centre: a region view holds hundreds
+          return (cs && nmBetween(a, c) <= MAP_NM ? lookupRoute(cs) : Promise.resolve(routeCache[cs] || null)).then(function (route) {
+            return {
+              lat: a.lat, lon: a.lon, track: a.track, gs: a.gs, cat: a.category, type: a.t, hex: a.hex, cs: cs, mil: !!(a.dbFlags & 1), vr: a.baro_rate || 0,
+              alt: a.alt_baro === "ground" ? 0 : a.alt_baro, ground: a.alt_baro === "ground",   // the map's shadows and touchdowns
+              t: a._at - (a.seen_pos || 0) * 1000,     // when this position was true
+              // the board's code for the same plane wins, so map and board agree
+              label: (boardCodes[a.hex] !== cs && boardCodes[a.hex]) || codeOf(route, cs) || a.r || "",   // the board's number, unless that's only the callsign
+              callsign: spokenCallsign(cs),
+              yvr: !!boardCodes[a.hex] || (!!route && (route.origin === ap.iata || route.dest === ap.iata || !!yvrNos[route.iata]))
+            };
+          });
+        }));
+      });
+  }
+
+  // Flight tracker. A typed code -> the callsigns worth trying, best first:
+  //  - the schedule's own callsign for that flight number (AeroDataBox lists it;
+  //    Ryanair's FR7124 flies as RYR58MR),
+  //  - IATA flight "AC123" with the airline's ICAO prefix (adsbdb): ACA123,
+  //  - the text as typed (a callsign already: "RYR58MR", "WJA516").
+  var IATA_FLIGHT = /^([A-Z0-9]{2})(\d{1,4})([A-Z]?)$/;
+  function scheduledCallsign(q, storage) {
+    var found = "";
+    try {
+      for (var i = 0; storage && i < storage.length && !found; i++) {
+        var k = storage.key(i);
+        if (k.indexOf("sched:") !== 0) continue;
+        var rec = JSON.parse(storage.getItem(k)) || {};
+        (rec.dep || []).concat(rec.arr || []).forEach(function (r) { if (!found && r.flightNo === q && r.callSign) found = r.callSign; });
+      }
+    } catch (e) {}
+    return found;
+  }
+  var airlineIcao = {};
+  function icaoOf(iata) {
+    if (iata in airlineIcao) return Promise.resolve(airlineIcao[iata]);
+    return fetch(ADSBDB_BASE + "/airline/" + encodeURIComponent(iata))
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+      .then(function (j) { var a = (j && j.response || []).filter(function (x) { return x.icao; })[0]; return (airlineIcao[iata] = a ? a.icao : ""); })
+      .catch(function () { return ""; });
+  }
+  function trackCandidates(q, storage) {
+    q = (q || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    var m = IATA_FLIGHT.exec(q), sc = scheduledCallsign(q, storage);
+    return (m ? icaoOf(m[1]) : Promise.resolve("")).then(function (icao) {
+      var list = [sc, icao && m ? icao + String(Number(m[2])) + m[3] : "", q];
+      return list.filter(function (c, i) { return c && list.indexOf(c) === i; });
+    });
+  }
+  // Tracked flight's departure + arrival rows: the schedules we already hold first
+  // (the board's, then any cached airport); one AeroDataBox lookup only when an end is missing.
+  var heldRows = {};
+  function heldSchedules(storage) {
+    var all = Object.assign({}, heldRows);
+    try {
+      for (var i = 0; storage && i < storage.length; i++) {
+        var k = storage.key(i);
+        if (k.indexOf("sched:") === 0 && !all[k.slice(6)]) all[k.slice(6)] = JSON.parse(storage.getItem(k)) || {};
+      }
+    } catch (e) {}
+    return all;
+  }
+  function findEnds(names, cs, route, held) {
+    var hit = function (r) { return (r.flightNo && names.indexOf(r.flightNo) >= 0) || (cs && r.callSign === cs); };
+    var pick = function (side, at) {
+      var ports = at ? [at] : Object.keys(held);
+      for (var i = 0; i < ports.length; i++) {
+        var rows = (held[ports[i]] || {})[side] || [], r = rows.filter(hit)[0];
+        if (r) return Object.assign({ at: ports[i] }, r);
+      }
+      return null;
+    };
+    return { dep: pick("dep", route && route.origin), arr: pick("arr", route && route.dest) };
+  }
+  function flightTimes(query, route, cs) {
+    var st = null; try { st = window.localStorage; } catch (e) {}
+    var names = [query, route && route.iata].filter(Boolean);
+    var ends = findEnds(names, cs, route, heldSchedules(st));
+    if ((ends.dep && ends.arr) || !window.FlightSchedule) return Promise.resolve(ends);
+    return window.FlightSchedule.flightLegs(cs, route && route.origin).then(function (l) {
+      return { dep: ends.dep || (l && l.dep), arr: ends.arr || (l && l.arr) };
+    });
+  }
+
+  // Registrations typed without the dash: the dash goes after the 1- or 2-character country prefix
+  // (C-FXYK, VH-OQA); N-numbers have none.
+  function regForms(q) { return /^[A-Z0-9]{4,7}$/.test(q) ? [q, q[0] + "-" + q.slice(1), q.slice(0, 2) + "-" + q.slice(2)] : []; }
+  // First of `tries` ([kind, value]) with a live position on adsb.fi -> {hex, cs} | null.
+  // Every try failing (not just finding nothing) -> {error: status|null}, so the finder can say why.
+  function firstLive(tries) {
+    var i = 0, ok = 0, err;
+    function next() {
+      if (i >= tries.length) return Promise.resolve(!ok && tries.length ? { error: err } : null);
+      var t = tries[i++];
+      return adsb("/v2/" + t[0] + "/" + encodeURIComponent(t[1]))
+        .then(function (list) {
+          ok++;
+          var a = list.filter(function (x) { return x.lat != null; }).sort(function (x, y) { return (x.seen_pos || 0) - (y.seen_pos || 0); })[0];
+          return a ? { hex: a.hex, cs: (a.flight || "").trim() || t[1] } : next();
+        }, function (e) { err = typeof e === "number" ? e : null; return next(); });
+    }
+    return next();
+  }
+  // -> Promise<{hex, cs, query} | null>. Free first: callsigns, then registration. Last,
+  // for a flight number whose callsign can't be guessed (AC8151 is Jazz, JZA8151):
+  // AeroDataBox by number (2 units), its times kept for the tracker.
+  function findFlight(q) {
+    var st = null; try { st = window.localStorage; } catch (e) {}
+    q = (q || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    var out = function (hit) { return hit && hit.error !== undefined ? hit : hit ? { hex: hit.hex, cs: hit.cs, query: q } : null; };
+    return trackCandidates(q, st).then(function (cands) {
+      return firstLive(cands.map(function (c) { return ["callsign", c]; }).concat(regForms(q).map(function (r) { return ["registration", r]; })));
+    }).then(function (hit) {
+      if ((hit && hit.error === undefined) || !IATA_FLIGHT.test(q) || !window.FlightSchedule) return out(hit);
+      return window.FlightSchedule.flightLegs(q, null, null, "number").then(function (l) {
+        var cs = l && (l.dep.callSign || l.arr.callSign);
+        return cs ? firstLive([["callsign", cs]]).then(out) : hit;   // nothing more to try: adsb.fi's failure, if that's what it was
+      });
+    });
+  }
+  // Latest fix for one aircraft by hex, anywhere -> {lat, lon, track, gs, alt, vr, ground, type, reg, squawk, cs, t} | null.
+  // In the shared area (fresh): no call of its own.
+  // What a plane has flown this flight, from takeoff where OpenSky's receivers caught it (free; ~4 of the
+  // anonymous 400 credits a day per call). -> [[ms, lat, lon, ft]], [] on failure.
+  var OPENSKY_BASE = LOCAL ? "http://localhost:3002/opensky" : "https://opensky-network.org/api", FLOWN_MS = 10 * 60000, flown = {};
+  function flownPath(hex) {
+    var c = flown[hex];
+    if (c && Date.now() - c.at < FLOWN_MS) return Promise.resolve(c.pts);
+    return fetch(OPENSKY_BASE + "/tracks/all?icao24=" + encodeURIComponent(hex) + "&time=0")
+      .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
+      .then(function (j) {
+        var pts = ((j && j.path) || []).filter(function (p) { return p[1] != null && p[2] != null; })
+          .map(function (p) { return [p[0] * 1000, p[1], p[2], p[3] == null ? null : p[3] * 3.281]; });
+        flown[hex] = { at: Date.now(), pts: pts };
+        return pts;
+      })
+      .catch(function (e) { console.warn("flown path " + hex + " failed:", e); return []; });
+  }
+  function trackFix(hex) {
+    var fresh = function (c) { return c && c.ac && !c.p && Date.now() - c.at < AREA_REUSE_MS ? c.ac.filter(function (x) { return x.hex === hex && x.lat != null; })[0] : null; };
+    var near = fresh(area) || fresh(far);
+    return (near ? Promise.resolve([near]) : adsb("/v2/hex/" + encodeURIComponent(hex))
+      .then(function (list) { list.forEach(function (x) { x._at = Date.now(); addTrail(x.hex, x.lat, x.lon, x._at); }); return list; }))
+      .then(function (list) {
+        var a = list[0];
+        if (!a || a.lat == null) return null;
+        return { lat: a.lat, lon: a.lon, track: a.track, gs: a.gs, alt: a.alt_baro === "ground" ? 0 : a.alt_baro, ground: a.alt_baro === "ground",
+                 vr: a.baro_rate, type: a.t || "", reg: a.r || "", squawk: a.squawk || "", emergency: a.emergency || "", cs: (a.flight || "").trim(), cat: a.category, hex: a.hex, dbFlags: a.dbFlags || 0,
+                 t: a._at - (a.seen_pos || 0) * 1000 };
+      })
+      .catch(function (e) { console.warn("track fix failed:", e); return null; });
+  }
+
+  if (typeof window !== "undefined") {
+    window.FlightAPI = { normalizeYvr: normalizeYvr, getBoard: getBoard, getTraffic: getTraffic, getShips: getShips, liveStatus: liveStatus, rollStatus: rollStatus, sinceLiftoff: sinceLiftoff, markActual: markActual, clockOf: clockOf, freshFixes: freshFixes,
+      nowMs: localNowMs, roomNowMs: vanNowMs, airport: function () { return active; }, setAirport: setAirport, isHome: isHome,
+      findFlight: findFlight, trackFix: trackFix, flown: flownPath, route: lookupRoute, flightTimes: flightTimes, area: areaAc, areaNm: AREA_NM, adsb: adsb, trail: function (hex) { return trails[hex] ? trails[hex].pts : []; } };
+  }
+
+  // Node self-check: `node js/api.js`
+  if (typeof module !== "undefined" && require.main === module) {
+    var assert = require("assert");
+    var kv = { "sched:DUB": JSON.stringify({ dep: [{ flightNo: "FR7124", callSign: "RYR58MR" }], arr: [] }), other: "x" };
+    var fakeStore = { length: 2, key: function (i) { return Object.keys(kv)[i]; }, getItem: function (k) { return kv[k]; } };
+    assert.strictEqual(scheduledCallsign("FR7124", fakeStore), "RYR58MR");
+    var held = { YVR: { dep: [], arr: [{ flightNo: "AC551", time: "09:41" }] }, LAX: { dep: [{ flightNo: "XX1", callSign: "ACA551", time: "07:12" }], arr: [] } };
+    var ends = findEnds(["AC551"], "ACA551", { origin: "LAX", dest: "YVR" }, held);
+    assert.strictEqual(ends.dep.time, "07:12"); assert.strictEqual(ends.arr.time, "09:41"); assert.strictEqual(ends.arr.at, "YVR");
+    assert.strictEqual(findEnds(["AC551"], "", { origin: "LAX", dest: "YVR" }, held).dep, null, "LAX row only matches by callsign");
+    airlineIcao.AC = "ACA"; airlineIcao.FR = "RYR";
+    trackCandidates("ac 0123", fakeStore).then(function (c) { assert.deepStrictEqual(c, ["ACA123", "AC0123"]); });
+    trackCandidates("FR7124", fakeStore).then(function (c) { assert.deepStrictEqual(c, ["RYR58MR", "RYR7124", "FR7124"]); });
+    assert.deepStrictEqual(regForms("CFXYK"), ["CFXYK", "C-FXYK", "CF-XYK"]); assert.deepStrictEqual(regForms("AC8151X1"), []);
+    trackCandidates("WJA516", fakeStore).then(function (c) { assert.deepStrictEqual(c, ["WJA516"]); });
+    var dep = normalizeYvr({
+      FlightScheduledTime: "2026-12-11T10:35:00", FlightEstimatedTime: "2026-12-11T10:45:00",
+      FlightNumber: "WS1852", FlightCarrier: "WS", FlightCity: "Maui",
+      FlightGate: "E79", FlightStatus: "Departed", FlightType: "D"
+    });
+    assert.strictEqual(dep.time, "10:45");      // departed -> actual (est) time, not sched
+    assert.strictEqual(dep.estimated, "");      // done flights don't also show an ETA
+    assert.strictEqual(dep.flightNo, "WS1852");
+    assert.strictEqual(dep.city, "Maui");
+    assert.strictEqual(dep.gate, "E79");
+    assert.strictEqual(dep.status, "DEPARTED");
+    assert.strictEqual(dep.dir, "dep");
+
+    // Not-yet-departed flight with a later estimate: show sched as time + the ETA.
+    var upcoming = normalizeYvr({
+      FlightScheduledTime: "2026-12-11T14:00:00", FlightEstimatedTime: "2026-12-11T14:20:00",
+      FlightNumber: "AC100", FlightStatus: "Delayed", FlightType: "D"
+    });
+    assert.strictEqual(upcoming.time, "14:20"); assert.strictEqual(upcoming._sched, "2026-12-11T14:20:00");
+    assert.strictEqual(upcoming.estimated, "14:20");
+
+    var arr = normalizeYvr({
+      FlightScheduledTime: "2026-12-11T11:00:00", FlightEstimatedTime: "2026-12-11T11:00:00",
+      FlightNumber: "AC8", FlightCity: "Sydney", FlightStatus: "On Time", FlightType: "A"
+    });
+    assert.strictEqual(arr.estimated, "");          // est==sched -> blank
+    assert.strictEqual(arr.status, "ON TIME");
+    assert.strictEqual(arr.dir, "arr");
+
+    // mergeColumn: live rows enriched from YVR, whole column sorted by time.
+    CITY_BY_IATA.YLW = "Kelowna";   // airports.js isn't loaded under node
+    var NOW = naiveMs("2026-12-11T17:12:00");   // fixed Vancouver wall clock
+    var iso = function (offMin) { return new Date(NOW + offMin * 60000).toISOString().slice(0, 19); };
+    var live = [
+      { iata: "AC306", flightNo: "AC306", place: "YUL", alt: "3775FT", phase: "ASCEND" },
+      { iata: "4N540", flightNo: "4N540", place: "YLW", alt: "400FT", phase: "DESCEND" }
+    ];
+    var yvrRows = [
+      { time: "T-10", flightNo: "AC306", city: "Montréal", status: "DEPARTED", code: "YUL", _sched: iso(-10) },
+      { time: "T+30", flightNo: "WS700", city: "Calgary", status: "BOARDING", code: "YYC", _sched: iso(30) }
+    ];
+    var merged = mergeColumn(live, yvrRows, 10, NOW);
+    var byNo = {}; merged.forEach(function (r) { byNo[r.flightNo] = r; });
+    // AC306 enriched from its YVR row; 4N540 unmatched -> city from map, no time
+    assert.strictEqual(byNo["AC306"].status, "ASCEND 3775FT");
+    assert.strictEqual(byNo["AC306"].city, "Montréal");
+    assert.strictEqual(byNo["AC306"].time, "T-10");
+    assert.strictEqual(byNo["4N540"].status, "DESCEND 400FT");
+    assert.strictEqual(byNo["4N540"].city, "Kelowna");
+    // chronological order: AC306 (T-10) before 4N540 (now) before WS700 (T+30)
+    assert.deepStrictEqual(merged.map(function (r) { return r.flightNo; }), ["AC306", "4N540", "WS700"]);
+    assert.strictEqual(merged.filter(function (r) { return r.flightNo === "AC306"; }).length, 1);  // no dup
+
+    // digit-suffix fallback: adsbdb dropped the carrier ("610"); should match
+    // YVR "F8610" by trailing digits and adopt the proper number + time.
+    var live2 = [{ iata: "610", flightNo: "610", place: "YYZ", alt: "2000FT", phase: "ASCEND" }];
+    var yvr2 = [{ time: "13:00", flightNo: "F8610", city: "Toronto", status: "DEPARTED", _sched: "2026-12-11T13:00:00" }];
+    var m2 = mergeColumn(live2, yvr2, 10, NOW);
+    assert.strictEqual(m2[0].flightNo, "F8610");          // adopted YVR number
+    assert.strictEqual(m2[0].time, "13:00");              // got the time
+    assert.strictEqual(m2[0].city, "Toronto");
+    assert.strictEqual(m2.filter(function (r) { return /610/.test(r.flightNo); }).length, 1);  // no dup
+
+    // codeshare fallback: live "QK320" from YQQ can't match by number; pair it
+    // with the YVR "AC8320" from YQQ scheduled nearest now (same airport code).
+    var nowIso = iso(5);
+    var live3 = [{ iata: "QK777", flightNo: "QK777", place: "YQQ", alt: "5000FT", phase: "DESCEND" }];
+    var yvr3 = [{ time: "13:22", flightNo: "AC8320", city: "Comox", code: "YQQ", status: "DELAYED", _sched: nowIso }];
+    var m3 = mergeColumn(live3, yvr3, 10, NOW);
+    assert.strictEqual(m3[0].flightNo, "AC8320");         // adopted via city+time
+    assert.strictEqual(m3[0].city, "Comox");
+    assert.strictEqual(m3[0].time, "13:22");
+    assert.strictEqual(m3.length, 1);                     // AC8320 not re-added as filler
+
+    // windowNow centers on current time: shows recent-past + upcoming, not day start.
+    var mk = function (offsetMin) { return { _sched: iso(offsetMin), flightNo: "F" + offsetMin, status: "" }; };
+    var day = [mk(-300), mk(-200), mk(-100), mk(-40), mk(-5), mk(10), mk(60), mk(120)];
+    var win = windowNow(day, 4, NOW);
+    // first upcoming is mk(10) at index 5; past=2 -> start=3 -> rows -40,-5,10,60
+    assert.deepStrictEqual(win.map(function (r) { return r.flightNo; }), ["F-40", "F-5", "F10", "F60"]);
+
+    var cs = function (no, id, gate) {
+      return { FlightNumber: no, FlightID: id, FlightScheduledTime: "2026-12-11T17:19:00",
+               FlightAirportCode: "SFO", FlightGate: gate, FlightAircraftType: "7M9" };
+    };
+    assert.deepStrictEqual(dropCodeshares([cs("AC3576", "71", "E77"), cs("UA369", "70", "E77"), cs("NZ9873", "74", "E77"), cs("AS1", "80", "E78")])
+      .map(function (v) { return v.FlightNumber; }), ["UA369", "AS1"]);
+
+    assert.deepStrictEqual(liveState({ alt_baro: 4775, baro_rate: -64, dst: 21, gs: 221 }, true), { phase: "CRUISE", alt: "4775FT", final: false, climbOut: false });
+    assert.deepStrictEqual(liveState({ alt_baro: 2400, baro_rate: -1117, dst: 8 }, true), { phase: "DESCEND", alt: "2400FT", final: false, climbOut: false });
+    assert.deepStrictEqual(liveState({ alt_baro: 3000, baro_rate: 2000, dst: 5 }, false), { phase: "ASCEND", alt: "3000FT", final: false, climbOut: false });
+    assert.deepStrictEqual(liveState({ alt_baro: -175, dst: 0.7, gs: 138 }, true), { phase: "ARRIVED", alt: "138KT", ground: true });
+    assert.deepStrictEqual(liveState({ alt_baro: "ground", dst: 1, gs: 60 }, true), { phase: "ARRIVED", alt: " 60KT", ground: true });
+    assert.strictEqual(liveState({ alt_baro: "ground", dst: 1, gs: 0 }, true), null);      // parked
+    assert.strictEqual(liveState({ alt_baro: 11425, baro_rate: -1664, dst: 18 }, true).phase, "DESCEND");
+    assert.strictEqual(liveState({ alt_baro: 21000, baro_rate: 0, dst: 37 }, true).alt, "21000FT");     // any alt shows
+    assert.strictEqual(liveState({ alt_baro: 16550, baro_rate: -1664, dst: 55 }, true).phase, "DESCEND");
+    assert.strictEqual(liveState({ alt_baro: 300, baro_rate: 1500, dst: 2, gs: 150 }, false).alt, "300FT");  // just took off
+    assert.deepStrictEqual(liveState({ alt_baro: "ground", dst: 0.5, gs: 140 }, false), { phase: "DEPARTING", alt: "140KT", ground: true });   // takeoff roll
+    assert.deepStrictEqual(liveState({ alt_baro: 0, dst: 0.8, gs: 15 }, false), { phase: "DEPARTING", alt: " 15KT", ground: true });         // taxiing out
+    assert.strictEqual(liveState({ alt_baro: 25, baro_rate: 0, dst: 0.5, gs: 160 }, false).phase, "ASCEND");   // > 0ft: off the ground
+    assert.strictEqual(rollStatus({ gs: 145, phase: "DEPARTING" }), "DEPARTING 145KT");
+    assert.strictEqual(rollStatus({ gs: 145, phase: "DEPARTING" }).length, 15);
+    assert.strictEqual(rollStatus({ gs: 0, phase: "ARRIVED" }), "ARRIVED   0KT");
+    assert.strictEqual(rollStatus({ gs: null, phase: "ARRIVED" }), "ARRIVED");
+    assert.strictEqual(rollStatus({ gs: 60, acc: 5, t: 0, phase: "DEPARTING" }, 4000), "DEPARTING  80KT");   // speeding up between fixes
+    assert.strictEqual(rollStatus({ gs: 150, acc: 5, t: 0, phase: "DEPARTING" }, 60000), "DEPARTING 180KT"); // capped
+    var R = classify([{ a: { alt_baro: "ground", gs: 20, dst: 1, hex: "abc" }, cs: "ACA1", route: { origin: "YVR", dest: "YYZ", iata: "AC1" } }], {}, {}, "YVR", 0).dep[0];
+    assert.strictEqual(R._roll.hex, "abc");
+    assert.strictEqual(R._climb, null);
+    assert.strictEqual(liveState({ alt_baro: "ground", dst: 0.8, gs: 0 }, false), null);                            // parked: YVR's status
+    assert.strictEqual(mergeColumn([{ iata: "AC115", flightNo: "AC115", place: "YYZ", phase: "ARRIVED", alt: "" }], [], 10, NOW)[0].status, "ARRIVED");
+
+    var L1 = { flightNo: "AC115", iata: "AC115", phase: "ARRIVED", alt: "" };
+    assert.strictEqual(keepLanded([L1], 0).length, 1);
+    assert.deepStrictEqual(keepLanded([], 10 * 60000), [L1]);          // gone quiet: still shown
+    assert.deepStrictEqual(keepLanded([], 21 * 60000), []);            // expired
+    var F = { flightNo: "PR116", phase: "DESCEND", alt: "800FT", _final: true };
+    keepLanded([F], 30 * 60000);
+    var gone = keepLanded([], 31 * 60000);                             // dropped out on short final
+    assert.strictEqual(gone.length, 1);
+    assert.strictEqual(gone[0].phase, "ARRIVED");
+    assert.deepStrictEqual(keepLanded([{ flightNo: "X1", phase: "DESCEND", alt: "9000FT", _final: false }], 32 * 60000).map(function (r) { return r.flightNo; }), ["X1", "PR116"]);
+    assert.strictEqual(keepLanded([], 33 * 60000).length, 1);           // X1 wasn't on final: not landed
+    var Q = { flightNo: "WS9", phase: "ARRIVED", alt: " 40KT", _roll: { gs: 40, phase: "ARRIVED" } };
+    keepLanded([Q], 1e12);
+    var q = keepLanded([], 1e12 + 60000).filter(function (r) { return r.flightNo === "WS9"; })[0];
+    assert.strictEqual(q.alt, ""); assert.strictEqual(q._roll, null);          // quiet: no stale speed
+    assert.strictEqual(liveState({ alt_baro: 800, baro_rate: -700, dst: 3 }, true).final, true);
+    assert.strictEqual(liveState({ alt_baro: 800, baro_rate: -700, dst: 3 }, false).final, false);
+    assert.strictEqual(mergeColumn([L1], [{ flightNo: "AC115", status: "ARRIVED", _sched: iso(0) }], 10, NOW)[0].status, "ARRIVED");
+
+    // Actual times: touchdown = first time seen down (kept on later sightings), takeoff = first low climb.
+    var T0 = naiveMs("2026-12-11T19:31:00");
+    var A1 = { flightNo: "WS713", phase: "ARRIVED", alt: "" };
+    keepLanded([A1], T0);
+    var A2 = { flightNo: "WS713", phase: "ARRIVED", alt: "" };
+    keepLanded([A2], T0 + 120000);
+    assert.strictEqual(A2.actualMs, T0);
+    assert.strictEqual(mergeColumn([A2], [{ flightNo: "WS713", time: "19:45", status: "ON TIME", _sched: iso(0) }], 10, NOW)[0].time, "19:31");
+    var D1 = { flightNo: "AC246", _climbOut: true }, D2 = { flightNo: "AC246", _climbOut: false };
+    stampTakeoffs([D1], T0); stampTakeoffs([D2], T0 + 60000);
+    assert.strictEqual(D2.actualMs, T0);
+    var D4 = { flightNo: "AC250", _climbOut: true, _climb: { alt: 500, vr: 2000 } };
+    stampTakeoffs([D4], T0);
+    assert.strictEqual(D4.actualMs, T0 - 15000);                          // 500ft at 2000fpm: lifted off 15s earlier
+    markActual("h1", T0 + 5000); markActual("h1", T0 + 9000);
+    var E1 = applyExact([{ hex: "h1", actualMs: T0 + 60000 }, { hex: "h1", _roll: {} }], function (r) { return !r._roll; });
+    assert.strictEqual(E1[0].actualMs, T0 + 5000);                        // earliest exact moment wins over the refresh stamp
+    assert.strictEqual(E1[1].actualMs, undefined);                        // still on the ground: no time yet
+    assert.strictEqual(spokenCallsign("ACA119"), "AIR CANADA 119");
+    assert.strictEqual(spokenCallsign("WJA1852"), "WESTJET 1852");
+    assert.strictEqual(spokenCallsign("CGHAS"), "CGHAS");                  // registration: as transmitted
+    assert.strictEqual(spokenCallsign("XYZ12"), "XYZ12");
+    var D3 = { flightNo: "AC999", _climbOut: false };
+    stampTakeoffs([D3], T0);
+    assert.strictEqual(D3.actualMs, undefined);                           // first seen high: no stamp
+    assert.strictEqual(liveState({ alt_baro: 1200, baro_rate: 2000, dst: 2 }, false).climbOut, true);
+
+    var cl = { alt: 2275, vr: -768, t: 0, phase: "DESCEND" };
+    assert.strictEqual(liveStatus(cl, 0), "DESCEND 2275FT");
+    assert.strictEqual(liveStatus(cl, 10000), "DESCEND 2150FT");          // 2275 - 128 = 2147 -> 2150
+    assert.strictEqual(liveStatus(cl, 600000), "DESCEND   0FT");          // never below 0; FT stays put
+    assert.strictEqual(liveStatus({ alt: 75, vr: 0, t: 0, phase: "DESCEND" }, 0).length, liveStatus({ alt: 100, vr: 0, t: 0, phase: "DESCEND" }, 0).length);
+    assert.strictEqual(liveStatus({ alt: 3000, vr: 1500, t: 0, phase: "ASCEND" }, 4000), "ASCEND 3100FT");
+
+    // Stale route (ACA119 "YYZ->YYC") but YVR lists AC119 as an arrival: arrival.
+    var stale = { a: { alt_baro: 2750, baro_rate: -768, dst: 11.6 }, cs: "ACA119", route: { iata: "AC119", origin: "YYZ", dest: "YYC" } };
+    var rev = { a: { alt_baro: 4000, baro_rate: -900, dst: 12, hex: "4ca" }, cs: "RYR6MQ", route: { origin: "DUB", dest: "STN", iata: "FR6MQ" } };
+    var rc = classify([rev], {}, {}, "DUB", 0);
+    assert.strictEqual(rc.dep.length, 0); assert.strictEqual(rc.arr[0].place, "STN");   // descending into DUB: arrival from STN
+    var rolled = Object.assign({}, rev, { a: { alt_baro: "ground", gs: 40, dst: 0.5, hex: "4ca" } });
+    assert.strictEqual(classify([rolled], {}, {}, "DUB", 60000).arr[0].phase, "ARRIVED");   // still an arrival once down
+    var outb = { a: { alt_baro: 4000, baro_rate: 1800, dst: 8, hex: "4cb" }, cs: "RYR1", route: { origin: "DUB", dest: "STN", iata: "FR1" } };
+    assert.strictEqual(classify([outb], {}, {}, "DUB", 0).dep.length, 1);
+    var cl = classify([stale], {}, { AC119: true }, "YVR", T0 + 3600000);
+    assert.strictEqual(cl.arr.length, 1); assert.strictEqual(cl.arr[0].alt, "2750FT"); assert.strictEqual(cl.arr[0].place, "");
+    assert.strictEqual(classify([stale], {}, {}, "YVR", T0 + 3600000).arr.length, 0);              // not on YVR's lists: not ours
+    assert.strictEqual(withAirline("3328", "WS"), "WS3328"); assert.strictEqual(withAirline("AC1", "AC"), "AC1");
+    assert.strictEqual(codeOf({ iata: "3328" }, "WJA3328"), "WJA3328"); assert.strictEqual(codeOf({ iata: "AC1" }, "ACA1"), "AC1");
+    var qx = { a: { alt_baro: 3500, baro_rate: -900, lat: 49.0, lon: -123.0, track: 330, hex: "qx1" }, cs: "QXE2262", route: { iata: "QX2262", origin: "RDM", dest: "SEA" } };
+    assert.strictEqual(sameNumber("QX2262", { AS2262: true, AS262: true }), "AS2262");
+    assert.strictEqual(sameNumber("QX2262", { AS12262: true }), "");
+    assert.strictEqual(classify([qx], {}, { AS2262: true }, "YVR", 0).arr[0].iata, "QX2262", "AS-numbered on YVR's list");
+    assert.strictEqual(classify([qx], {}, {}, "YVR", 0).arr.length, 1, "unlisted, but descending toward YVR");
+    assert.strictEqual(classify([Object.assign({}, qx, { a: Object.assign({}, qx.a, { track: 150 }) })], {}, {}, "YVR", 0).arr.length, 0, "heading away");
+    assert.strictEqual(pathOf({ alt_baro: 3000, baro_rate: 1500, lat: 49.25, lon: -123.0, track: 90 }, { lat: 49.195, lon: -123.18 }), "dep");
+    var both = classify([stale], { AC119: true }, { AC119: true }, "YVR", T0 + 3600000);           // through flight: descending -> arr
+    assert.strictEqual(both.arr.length, 1); assert.strictEqual(both.dep.length, 0);
+
+    // Registration callsign + operator: pairs with that carrier's row nearest now.
+    var early = [{ flightNo: "EI110", time: "14:00", city: "Boston", status: "ON TIME", dir: "dep", _sched: iso(20) }];
+    mergeColumn([{ iata: "EI110", flightNo: "EI110", phase: "ASCEND", alt: "900FT", actualMs: NOW - 5 * 60000 }], early, 10, NOW);
+    var gone = mergeColumn([], early, 10, NOW + 30 * 60000)[0];   // out of ADS-B range now
+    assert.strictEqual(gone.status, "DEPARTED"); assert.strictEqual(gone.time, clockOf(NOW - 5 * 60000));
+    assert.strictEqual(mergeColumn([], [Object.assign({}, early[0], { dir: "arr" })], 10, NOW)[0].status, "ON TIME");   // other column untouched
+    var byCs = mergeColumn([{ iata: "FR58MR", flightNo: "FR58MR", cs: "RYR58MR", phase: "ASCEND", alt: "900FT" }],
+      [{ flightNo: "FR7124", callSign: "RYR58MR", time: "16:05", city: "Stansted", status: "ON TIME", dir: "dep", _sched: iso(0) }], 10, NOW)[0];
+    assert.strictEqual(byCs.flightNo, "FR7124"); assert.strictEqual(byCs.time, "16:05");
+    var delayed = [-120, -110, -100, -90, -80, -70].map(function (m, i) { return { flightNo: "P" + i, status: "DEPARTED", _sched: iso(m) }; });
+    delayed.splice(1, 0, { flightNo: "LATE", status: "DELAYED", _sched: iso(180) });   // listed in scheduled order, estimate far later
+    delayed.push({ flightNo: "SOON", status: "ON TIME", _sched: iso(15) });
+    var w = windowNow(delayed, 4, NOW).map(function (r) { return r.flightNo; });
+    assert.deepStrictEqual(w, ["P4", "P5", "SOON", "LATE"], "a late estimate doesn't drag the window back: " + w);
+    var pc = mergeColumn([{ iata: "", flightNo: "CGPCW", place: "", carrier: "8P", phase: "DESCEND", alt: "4300FT" }],
+      [{ flightNo: "8P210", city: "Powell River", status: "ARRIVED", _sched: iso(-120) },
+       { flightNo: "8P218", city: "Powell River", status: "DELAYED", _sched: iso(-7) },
+       { flightNo: "AC100", city: "Toronto", status: "ON TIME", _sched: iso(-5) }], 10, NOW);
+    var pcRow = pc.filter(function (r) { return r.flightNo === "8P218"; })[0];
+    assert.strictEqual(pcRow.status, "DESCEND 4300FT");
+    assert.ok(!pc.some(function (r) { return r.flightNo === "CGPCW"; }));
+    assert.strictEqual(mergeColumn([{ iata: "", flightNo: "CGXYZ", place: "", carrier: "8P", phase: "DESCEND", alt: "1FT" }], [], 10, NOW).length, 0);
+
+    // Live rows are never pushed off by earlier filler.
+    var many = []; for (var q = 0; q < 12; q++) many.push({ flightNo: "Y" + q, status: "ON TIME", _sched: iso(-30 + q * 5) });
+    many.push({ flightNo: "PR116", city: "Manila", status: "ON TIME", _sched: iso(90) });
+    var mp = mergeColumn([{ iata: "PR116", flightNo: "PR116", place: "MNL", phase: "DESCEND", alt: "4400FT" }], many, 10, NOW);
+    assert.strictEqual(mp.length, 10);
+    assert.strictEqual(mp[9].flightNo, "PR116");                       // kept, sorted last by time
+    assert.ok(!mp.some(function (r) { return r.flightNo === "Y0"; }), "filler farthest from now dropped first");
+
+    // Vancouver clock: 01:12 UTC on Dec 12 is 18:12 Dec 11 at UTC-7, whatever the host zone.
+    var van = new Date(Date.UTC(2026, 11, 12, 1, 12) - 420 * 60000);
+    assert.strictEqual(van.getUTCHours() + ":" + van.getUTCMinutes(), "18:12");
+    assert.deepStrictEqual(dayWindow(van.getTime()), { start: "2026-12-11T00:00:00", end: "2026-12-12T00:00:00" });
+    var cargo = toShip({ mmsi: 1, position: { lat: 49.3, lon: -123.2, sog: 7.2, cog: 255, heading: 100, nav_status: 1, ts: "2026-12-12T20:00:00Z" },
+                         static: { name: "DAIWAN ELEGANCE ", type: 70, length: 174 } });
+    assert.strictEqual(cargo.kind, "cargo"); assert.strictEqual(cargo.heading, 100); assert.strictEqual(cargo.name, "DAIWAN ELEGANCE");
+    var pos = function (ns) { return { lat: 49, lon: -123, heading: 511, cog: 40, nav_status: ns }; };
+    pos = function (ns) { return { lat: 49, lon: -123, heading: 511, cog: 40, nav_status: ns, sog: 15 }; };
+    assert.strictEqual(toShip({ mmsi: 2, position: pos(0), static: { name: "SPIRIT OF BC", type: 60, length: 167 } }).heading, 40, "511 = no heading: use course");
+    assert.strictEqual(shipKind(60, 167, "SPIRIT OF BC", 0, 18), "ferry");
+    assert.strictEqual(shipKind(60, 16, "SALISH SEA", 0, 10), null, "small 'Salish' boat isn't a ferry");
+    assert.strictEqual(shipKind(60, 171, "ISABELLE X", 0, 12), "cruise");
+    assert.strictEqual(shipKind(80, 250, "TORM GAURI", 5, 0), null, "moored: dropped");
+    assert.strictEqual(shipKind(80, 250, "COPENHAGEN STAR", 0, 13.5), "tanker");
+    assert.strictEqual(shipKind(80, 113, "SEASPAN LIONS", 0, 9), null, "small tanker dropped");
+    assert.strictEqual(shipKind(31, 95, "TUG", 0, 8), null);
+    assert.strictEqual(shipKind(60, 167, "SPIRIT OF BC", 5, 0), null, "docked ferry hidden");
+    assert.strictEqual(shipKind(70, 229, "HEBEI QINHUANGDAO", 1, 0.3), null, "anchored, swinging: hidden");
+    assert.strictEqual(toShip({ mmsi: 5, position: pos(0) }), null, "no static yet: unknown, dropped");
+    var M = 60000, ga = [{ t: 0, alt: 2400, vr: -700, dst: 7 }, { t: M, alt: 900, vr: -700, dst: 3 }, { t: 2 * M, alt: 1800, vr: 1500, dst: 2 }];
+    assert.strictEqual(manoeuvre(ga, 2 * M), "GO AROUND");
+    assert.strictEqual(manoeuvre(ga.slice(0, 2), M), null, "still descending");
+    assert.strictEqual(manoeuvre([{ t: 0, alt: 900, vr: -700, dst: 30 }, { t: M, alt: 1800, vr: 1500, dst: 30 }], M), null, "low but far: not an approach");
+    var hold = [0, 1, 2, 3, 4, 5, 6, 7].map(function (i) { return { t: i * M, alt: 8000, vr: 0, dst: 25, lat: 49.4 + 0.05 * (i % 2), lon: -122.6 + 0.08 * (i % 4 > 1 ? 1 : 0) }; });
+    assert.strictEqual(manoeuvre(hold, 7 * M), "HOLDING");
+    assert.strictEqual(manoeuvre(hold.slice(0, 5), 4 * M), null, "too short to tell");
+    var cruise = hold.map(function (f, i) { return Object.assign({}, f, { lon: -122.6 + 0.07 * i }); });   // 4nm a minute, straight on
+    assert.strictEqual(manoeuvre(cruise, 7 * M), null);
+    assert.strictEqual(liveStatus({ phase: "GO AROUND", alt: 1800, vr: 1500, t: 0 }, 0), "GO AROUND");
+    addTrail("t1", 49, -123, 0); addTrail("t1", 49, -123.01, 1); addTrail("t1", 49, -123.05, 2); addTrail("t1", 49.1, -123.05, 3);
+    assert.deepStrictEqual(trails.t1.pts, [[49, -123], [49, -123.05], [49.1, -123.05]], "a point per 1.5nm");
+    pruneTrails(TRAIL_MS + 10); assert.ok(!trails.t1, "dropped once quiet");
+    var yvr = { lat: 49.19, lon: -123.18 };
+    assert.strictEqual(inArea({ lat: 49.2, lon: -123.2 }, 40, yvr), true, "local view: shared area");
+    assert.strictEqual(inArea({ lat: 49.2, lon: -123.2 }, 170, yvr), false, "region view outgrows it");
+    assert.strictEqual(inArea({ lat: 52.1, lon: -3 }, 40, yvr), false, "far away");
+    console.log("api.js self-check passed");
+  }
+})();
