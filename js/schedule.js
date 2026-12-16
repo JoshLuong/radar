@@ -9,8 +9,9 @@
 (function () {
   "use strict";
 
-  // apiBase (web/config.js): the web build goes through proxy.js; the TV calls the API itself.
-  var apiBase = typeof window !== "undefined" && window.FLIGHT_CONFIG ? window.FLIGHT_CONFIG.apiBase : null;
+  // apiBase (web/config.js): the web build goes through proxy.js; localhost dev through dev-proxy.js; the TV calls the API itself.
+  var apiBase = typeof window !== "undefined" && window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.apiBase != null ? window.FLIGHT_CONFIG.apiBase
+    : typeof location !== "undefined" && location.hostname === "localhost" ? "http://localhost:3002" : null;
   function proxy(route, direct) { return apiBase != null ? apiBase + route : direct; }
   var HOST = "aerodatabox.p.rapidapi.com";
   var BASE = proxy("/adb", "https://" + HOST);

@@ -6,8 +6,9 @@
   "use strict";
 
   // No permissive CORS on these, so a browser can't call them directly.
-  // apiBase (web/config.js): the web build goes through proxy.js; the TV calls the API itself.
-  var apiBase = typeof window !== "undefined" && window.FLIGHT_CONFIG ? window.FLIGHT_CONFIG.apiBase : null;
+  // apiBase (web/config.js): the web build goes through proxy.js; localhost dev through dev-proxy.js; the TV calls the API itself.
+  var apiBase = typeof window !== "undefined" && window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.apiBase != null ? window.FLIGHT_CONFIG.apiBase
+    : typeof location !== "undefined" && location.hostname === "localhost" ? "http://localhost:3002" : null;
   function proxy(route, direct) { return apiBase != null ? apiBase + route : direct; }
   var YVR_BASE  = proxy("/yvr", "https://www.yvr.ca/en/_api/Flights");
   // adsb.fi: the same readsb JSON as adsb.lol (whose keyless tier is 500 calls/day per home IP, gone in 2h),
@@ -874,7 +875,7 @@
   }
 
   if (typeof window !== "undefined") {
-    window.FlightAPI = { normalizeYvr: normalizeYvr, getBoard: getBoard, getTraffic: getTraffic, getShips: getShips, liveStatus: liveStatus, rollStatus: rollStatus, sinceLiftoff: sinceLiftoff, markActual: markActual, clockOf: clockOf, freshFixes: freshFixes,
+    window.FlightAPI = { base: proxy, normalizeYvr: normalizeYvr, getBoard: getBoard, getTraffic: getTraffic, getShips: getShips, liveStatus: liveStatus, rollStatus: rollStatus, sinceLiftoff: sinceLiftoff, markActual: markActual, clockOf: clockOf, freshFixes: freshFixes,
       nowMs: localNowMs, roomNowMs: vanNowMs, airport: function () { return active; }, setAirport: setAirport, isHome: isHome,
       findFlight: findFlight, trackFix: trackFix, flown: flownPath, route: lookupRoute, flightTimes: flightTimes, area: areaAc, areaNm: AREA_NM, adsb: adsb, trail: function (hex) { return trails[hex] ? trails[hex].pts : []; } };
   }
