@@ -624,7 +624,7 @@
       legendTimer = setTimeout(function () { legend.classList.add("gone"); }, LEGEND_MS);
     }
     // The airport's METAR (aviationweather.gov, free): conditions top left.
-    var AWC_BASE = typeof location !== "undefined" && location.hostname === "localhost" ? "http://localhost:3002/awc" : "https://aviationweather.gov";
+    var AWC_BASE = window.FLIGHT_CONFIG.apiBase != null ? window.FLIGHT_CONFIG.apiBase + "/awc" : "https://aviationweather.gov";
     var metarEl = document.createElement("div"); metarEl.id = "wx-metar"; document.body.appendChild(metarEl);
     var metar = null, metarAt = 0, metarIcao = "";
     // Top left, styled like the tracker's panel, which takes the spot while tracking.

@@ -9,9 +9,11 @@
 (function () {
   "use strict";
 
-  var LOCAL = typeof location !== "undefined" && location.hostname === "localhost";
+  // apiBase (web/config.js): the web build goes through proxy.js; the TV calls the API itself.
+  var apiBase = typeof window !== "undefined" && window.FLIGHT_CONFIG ? window.FLIGHT_CONFIG.apiBase : null;
+  function proxy(route, direct) { return apiBase != null ? apiBase + route : direct; }
   var HOST = "aerodatabox.p.rapidapi.com";
-  var BASE = LOCAL ? "http://localhost:3002/adb" : "https://" + HOST;
+  var BASE = proxy("/adb", "https://" + HOST);
   var FRESH_MS = 8 * 3600000,   // refetch before the 10h-ahead window runs out; live ADS-B covers in between
       BACK_MS = 2 * 3600000, AHEAD_MS = 10 * 3600000;
   // 2 units/call (confirmed from the rate-limit headers): 180 calls = 360 of the 400 units, leaving slack

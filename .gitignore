@@ -17,3 +17,7 @@ local_config.js
 
 # Personal keys + home address
 /js/config.js
+
+# Web build (build_web.sh) + Worker secrets for wrangler dev
+.wrangler/
+.dev.vars

@@ -1,0 +1,3 @@
+[build]
+  command = "./build_web.sh"
+  publish = "dist/web"

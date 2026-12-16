@@ -5,14 +5,14 @@
 (function () {
   "use strict";
 
-  // Neither API sends permissive CORS, so route both through dev-proxy.js
-  // locally. The TV widget (access origin="*") hits them directly.
-  // shortcut: localhost check; drop if hosted on a web origin needing a proxy.
-  var LOCAL = typeof location !== "undefined" && location.hostname === "localhost";
-  var YVR_BASE  = LOCAL ? "http://localhost:3002/yvr"  : "https://www.yvr.ca/en/_api/Flights";
+  // No permissive CORS on these, so a browser can't call them directly.
+  // apiBase (web/config.js): the web build goes through proxy.js; the TV calls the API itself.
+  var apiBase = typeof window !== "undefined" && window.FLIGHT_CONFIG ? window.FLIGHT_CONFIG.apiBase : null;
+  function proxy(route, direct) { return apiBase != null ? apiBase + route : direct; }
+  var YVR_BASE  = proxy("/yvr", "https://www.yvr.ca/en/_api/Flights");
   // adsb.fi: the same readsb JSON as adsb.lol (whose keyless tier is 500 calls/day per home IP, gone in 2h),
   // about 1 call/s per IP, so every call goes through adsb(), spaced ADSB_GAP_MS apart.
-  var ADSB_BASE = LOCAL ? "http://localhost:3002/adsb" : "https://opendata.adsb.fi/api";
+  var ADSB_BASE = proxy("/adsb", "https://opendata.adsb.fi/api");
   var ADSB_GAP_MS = 1100, adsbNext = 0;
   function adsb(path) {   // -> Promise<aircraft[]>
     var now = Date.now(), at = Math.max(now, adsbNext);
@@ -22,7 +22,7 @@
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (j) { return (j && (j.aircraft || j.ac)) || []; });
   }
-  var PELYR_BASE = LOCAL ? "http://localhost:3002/pelyr" : "https://api.pelyr.com";
+  var PELYR_BASE = proxy("/pelyr", "https://api.pelyr.com");
   var ADSBDB_BASE = "https://api.adsbdb.com/v0";   // sends CORS *, no proxy needed
 
   // The airport the board shows. YVR uses yvr.ca; any other uses AeroDataBox
@@ -843,7 +843,7 @@
   // In the shared area (fresh): no call of its own.
   // What a plane has flown this flight, from takeoff where OpenSky's receivers caught it (free; ~4 of the
   // anonymous 400 credits a day per call). -> [[ms, lat, lon, ft]], [] on failure.
-  var OPENSKY_BASE = LOCAL ? "http://localhost:3002/opensky" : "https://opensky-network.org/api", FLOWN_MS = 10 * 60000, flown = {};
+  var OPENSKY_BASE = proxy("/opensky", "https://opensky-network.org/api"), FLOWN_MS = 10 * 60000, flown = {};
   function flownPath(hex) {
     var c = flown[hex];
     if (c && Date.now() - c.at < FLOWN_MS) return Promise.resolve(c.pts);
