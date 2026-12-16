@@ -6,7 +6,6 @@ const ROUTES = [
   ["/adb/", "https://aerodatabox.p.rapidapi.com/", (env) => ({ "x-rapidapi-key": env.ADB_KEY, "x-rapidapi-host": "aerodatabox.p.rapidapi.com" })],
   ["/awc/", "https://aviationweather.gov/"],
   ["/opensky/", "https://opensky-network.org/api/"],
-  ["/yvr", "https://www.yvr.ca/en/_api/Flights"],
 ];
 
 export default {

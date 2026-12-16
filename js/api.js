@@ -52,7 +52,8 @@
       rows: c.rows || 10,
       distNm: c.distNm || 40,
       utcOffsetMin: c.utcOffsetMin != null ? c.utcOffsetMin : -420,
-      pelyrKey: c.pelyrKey || ""
+      pelyrKey: c.pelyrKey || "",
+      yvrApi: c.yvrApi !== false   // web/config.js: yvr.ca blocks cloud servers, so YVR uses AeroDataBox there
     };
   }
 
@@ -596,7 +597,7 @@
   // Schedule rows [dep, arr] for the active airport: yvr.ca at home, else
   // AeroDataBox (cached; empty when unavailable, so the board runs on live data).
   function scheduleRows(ap) {
-    if (ap.iata === YVR.iata) return Promise.all([yvrFetch("D"), yvrFetch("A")]);
+    if (ap.iata === YVR.iata && cfg().yvrApi) return Promise.all([yvrFetch("D"), yvrFetch("A")]);
     var src = typeof window !== "undefined" && window.FlightSchedule;
     return (src ? src.get(ap) : Promise.resolve(null)).then(function (rec) {
       if (!rec) return [[], []];
