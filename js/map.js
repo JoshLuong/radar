@@ -6,7 +6,9 @@
   "use strict";
 
   // Drawn past the screen by the OLED drift's reach (board.js: +-16px x, +-8px y), so a shifted screen never shows the edge.
-  var BLEED_X = 16, BLEED_Y = 8, SCREEN_H = 1080, W = 1920 + 2 * BLEED_X, H = SCREEN_H + 2 * BLEED_Y;
+  var BLEED_X = 16, BLEED_Y = 8, SCREEN_H = 1080,
+      W = ((typeof window !== "undefined" && window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.screenW) || 1920) + 2 * BLEED_X,   // web: wider windows
+      H = SCREEN_H + 2 * BLEED_Y;
   // The view: centre + zoom level. ZOOM_NM is the screen height at each level
   // (close, local, region, continent, world); the map starts on YVR at L1 (local).
   var ZOOM_NM = [20, 60, 300, 1500, 10800], ZOOM_NAMES = ["CLOSE", "LOCAL", "REGION", "CONTINENT", "WORLD"];

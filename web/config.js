@@ -10,8 +10,18 @@ window.FLIGHT_CONFIG = {
   yvrApi: false          // yvr.ca's Cloudflare blocks the backend (AWS): YVR's schedule comes from AeroDataBox
 };
 
-// The layout is the TV's 1920x1080: scale it to the window.
-(function fit() {
-  document.documentElement.style.zoom = Math.min(innerWidth / 1920, innerHeight / 1080);
-  if (!fit.on) { fit.on = true; addEventListener("resize", fit); }
+// The layout is the TV's 1080 tall: scale that to the window, and widen the screen (map) to fill a wider
+// window. The map's width is fixed at load, so a resize to another shape reloads.
+(function () {
+  var widthFor = function () { return Math.max(1920, Math.round(1080 * innerWidth / innerHeight)); };
+  var w = widthFor(), timer = null;
+  window.FLIGHT_CONFIG.screenW = w;
+  var root = document.documentElement;
+  root.style.setProperty("--screen-w", w + "px");
+  var fit = function () { root.style.zoom = Math.min(innerWidth / w, innerHeight / 1080); };
+  fit();
+  addEventListener("resize", function () {
+    fit(); clearTimeout(timer);
+    timer = setTimeout(function () { if (Math.abs(widthFor() - w) > 40) location.reload(); }, 600);
+  });
 })();
