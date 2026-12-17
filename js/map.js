@@ -335,10 +335,17 @@
              from: end(t.dep.at, t.arr.city, t.dep.pos), to: end(t.arr.at, t.dep.city, t.arr.pos), airline: (r && r.airline) || "" };
   }
   // A flight that isn't airborne: AeroDataBox's schedule, no position. -> lines for the card.
-  function schedLines(label, l) {
-    var d = l.dep, a = l.arr, end = function (e, tag) { return e.time ? tag + " " + e.time + (e.at ? " " + e.at : "") : ""; };
+  // now (ms): a flight 15 minutes to 2 hours past its departure that isn't live, and not due in yet, is DELAYED; a stale
+  // "ON TIME" past that (it may be flying out of range, or landed) says nothing.
+  function schedLines(label, l, now) {
+    var d = l.dep, a = l.arr, st = d.status || "SCHEDULED";
+    if (now != null && d.utc && now > d.utc && /^(ON TIME|SCHEDULED)$/.test(st)) {
+      var ago = now - d.utc;
+      st = ago >= 15 * 60000 && ago <= 2 * 3600000 && !(a.utc && now >= a.utc) ? "DELAYED" : ago >= 15 * 60000 ? "" : st;
+    }
+    var end = function (e, tag) { return e.time ? tag + " " + e.time + (e.at ? " " + e.at : "") : ""; };
     return [label, (a.city || d.at || "?").toUpperCase() + "  TO  " + (d.city || a.at || "?").toUpperCase(),
-            [end(d, "DEP"), end(a, "ARR")].filter(Boolean).join("  \u00b7  "), "NO LIVE POSITION  \u00b7  " + (d.status || "SCHEDULED")].filter(Boolean);
+            [end(d, "DEP"), end(a, "ARR")].filter(Boolean).join("  \u00b7  "), "NO LIVE POSITION" + (st ? "  \u00b7  " + st : "")].filter(Boolean);
   }
   // The plane doesn't fit the route: >OFF_NM off the line between its ends, or well clear of both and heading away.
   var OFF_NM = 150, EARTH_NM = 3440.065;
@@ -1318,7 +1325,7 @@
     function renderPanel() {
       renderMetar();
       panel.style.display = shown && (trk || sch) ? "block" : "none";
-      if (!trk && sch) { paint(schedLines(sch.label, sch.legs)); return; }
+      if (!trk && sch) { paint(schedLines(sch.label, sch.legs, Date.now())); return; }
       if (!trk) return;
       var f = trk.fix, r = trk.route, lines = [trk.label + (f && f.cs && f.cs !== trk.label ? "<small>" + f.cs + "</small>" : "")];   // radio callsign beside, smaller
       var dest = (r && ((r.to && r.to.city) || r.dest)) || (trk.landing ? trk.landing.city + "?" : "?");
@@ -1499,6 +1506,12 @@
     var assert = require("assert");
     var sl = schedLines("UA123", { dep: { at: "YVR", city: "San Francisco", time: "14:05", status: "ON TIME" }, arr: { at: "SFO", city: "Vancouver", time: "16:20" } });
     assert.deepStrictEqual(sl, ["UA123", "VANCOUVER  TO  SAN FRANCISCO", "DEP 14:05 YVR  \u00b7  ARR 16:20 SFO", "NO LIVE POSITION  \u00b7  ON TIME"]);
+    var due = { dep: { at: "YYZ", city: "Dublin", time: "17:20", status: "ON TIME", utc: 1e12 }, arr: { at: "DUB", city: "Toronto", time: "05:10" } };
+    assert.ok(/DELAYED$/.test(schedLines("EI126", due, 1e12 + 20 * 60000)[3]), "past its departure time, not live: delayed");
+    assert.ok(/ON TIME$/.test(schedLines("EI126", due, 1e12 + 5 * 60000)[3]), "not yet 15 minutes late");
+    assert.strictEqual(schedLines("EI126", due, 1e12 + 3 * 3600000)[3], "NO LIVE POSITION", "hours past: it may have flown out of range or landed");
+    due.arr.utc = 1e12 + 3600000;
+    assert.strictEqual(schedLines("EI126", due, 1e12 + 80 * 60000)[3], "NO LIVE POSITION", "past its arrival time: not delayed");
     var c0 = project(CENTER.lat, CENTER.lon);
     assert.deepStrictEqual(c0, [W / 2, H / 2]);
     var north = project(CENTER.lat + 30 / 60, CENTER.lon);               // 30nm north = the screen's top edge (inside the bleed)

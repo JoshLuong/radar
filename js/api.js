@@ -532,7 +532,7 @@
         var d = seenDone[r.flightNo];
         if (d && d.arr === (r.dir === "arr") && r.status !== "DEPARTED" && r.status !== "ARRIVED")
           return { time: clockOf(d.ms), flightNo: r.flightNo, city: r.city, status: d.arr ? "ARRIVED" : "DEPARTED", _live: false, _ms: d.ms };
-        var late = (!r.status || r.status === "ON TIME") && r._sched && nowMs - naiveMs(r._sched) >= DELAYED_MS;   // past its time and not gone
+        var late = (!r.status || r.status === "ON TIME") && isLate(r, nowMs);   // past its time and not gone
         return { time: r.time, flightNo: r.flightNo, city: r.city, status: late ? "DELAYED" : r.status,
                  _live: false, _ms: r._sched ? naiveMs(r._sched) : 0 };
       });
@@ -561,7 +561,7 @@
       var t = r._sched ? naiveMs(r._sched) : NaN, ago = nowMs - t;
       if (!r._sched || /^(DEPART|ARRIV)/.test(r.status)) gone.push(r);
       else if (ago <= 0) coming.push(r);
-      else if (ago >= DELAYED_MS && ago <= LATE_MS && r.status !== "SCHEDULED") late.push(r);   // SCHEDULED: a stand-in schedule that knows nothing of today
+      else if (ago >= DELAYED_MS && ago <= LATE_MS && r.status !== "SCHEDULED" && !r._unknown) late.push(r);   // SCHEDULED: a stand-in schedule that knows nothing of today
       else gone.push(r);
     });
     gone = gone.filter(function (r) { return r._sched && naiveMs(r._sched) <= nowMs; });   // a gone row from the future (left early) is no context
@@ -578,7 +578,7 @@
     var delayed = yvr.filter(function (r) { return isLate(r, nowMs); }).length;
     var all = mergeColumn(live, yvr, n * MAX_PAGES + delayed, nowMs, { back: PAGE_BACK_MS });
     var near = all.filter(function (r) { return Math.abs(r._ms - nowMs) <= BUSY_NEAR_MS; }).length;
-    var late = all.filter(function (r) { var ago = nowMs - r._ms; return !r._live && ago >= DELAYED_MS && ago <= LATE_MS && !/^(DEPART|ARRIV|SCHEDULED)/.test(r.status); }).length;
+    var late = all.filter(function (r) { var ago = nowMs - r._ms; return !r._live && r.status === "DELAYED" && ago >= DELAYED_MS && ago <= LATE_MS; }).length;
     if (near <= BUSY_ROWS && late <= n - UPCOMING_MIN) return [mergeColumn(live, yvr, n, nowMs)];
     var pages = [];
     for (var i = 0; i < all.length; i += n) pages.push(all.slice(i, i + n));
@@ -633,9 +633,12 @@
     var m = /^([A-Z0-9]{2})(\d{1,4})$/.exec(r.flightNo || ""), icao = m && airlineIcao[m[1]];
     return icao ? icao + m[2] : "";
   }
-  function isLate(r, nowMs) { var ago = nowMs - naiveMs(r._sched || ""); return !!r._sched && !/^(DEPART|ARRIV|SCHEDULED)/.test(r.status) && ago >= DELAYED_MS && ago <= LATE_MS; }
+  // Past its time and not marked gone: worth an ADS-B look. A row the schedule can't speak for (_unknown: its time came after
+  // the copy was fetched) only counts as late once something shows it's still there.
+  function pastDue(r, nowMs) { var ago = nowMs - naiveMs(r._sched || ""); return !!r._sched && !/^(DEPART|ARRIV|SCHEDULED)/.test(r.status) && ago >= DELAYED_MS && ago <= LATE_MS; }
+  function isLate(r, nowMs) { return pastDue(r, nowMs) && !r._unknown; }
   function seenLate(rows, nowMs) {   // -> Promise<{callsign: aircraft}>
-    var late = rows.filter(function (r) { return isLate(r, nowMs); }).slice(-LATE_CHECK_MAX), airlines = {};
+    var late = rows.filter(function (r) { return pastDue(r, nowMs); }).slice(-LATE_CHECK_MAX), airlines = {};
     late.forEach(function (r) { var m = /^([A-Z0-9]{2})\d{1,4}$/.exec(r.flightNo || ""); if (m && !r.callSign) airlines[m[1]] = true; });
     return Promise.all(Object.keys(airlines).map(icaoOf)).then(function () {
       var list = late.map(callsignOf).filter(function (c, i, all) { return c && all.indexOf(c) === i; }), key = list.join(",");
@@ -651,11 +654,11 @@
   }
   function checkLate(rows, seen, isArr, nowMs) {
     return rows.map(function (r) {
-      var a = isLate(r, nowMs) && seen[callsignOf(r)];
+      var a = pastDue(r, nowMs) && seen[callsignOf(r)];
       if (!a) return r;
       var onGround = a.alt_baro === "ground";
       if (isArr) return onGround ? Object.assign({}, r, { status: "ARRIVED" }) : r;
-      return onGround ? r : Object.assign({}, r, { status: "DEPARTED" });
+      return onGround ? Object.assign({}, r, { _unknown: false }) : Object.assign({}, r, { status: "DEPARTED" });   // parked: it's still there
     });
   }
 
@@ -669,7 +672,11 @@
     return (src ? src.get(ap) : Promise.resolve(null)).then(function (rec) {
       if (!rec) return [[], []];
       if (ap === active && rec.offsetMin != null && active.offsetMin !== rec.offsetMin) { active.offsetMin = rec.offsetMin; saveActive(); }
-      return [rec.dep, rec.arr];
+      // A flight whose time came after this copy was fetched: the copy can't say if it left (see pastDue).
+      var off = (rec.offsetMin || 0) * 60000, stamp = function (rows) {
+        return rows.map(function (r) { return r._sched && !/^(CANCEL|DIVERT|DEPART|ARRIV)/.test(r.status) && naiveMs(r._sched) - off + DELAYED_MS > rec.fetchedAt ? Object.assign({}, r, { _unknown: true }) : r; });
+      };
+      return [stamp(rec.dep), stamp(rec.arr)];
     });
   }
   function getBoard() {
@@ -1088,6 +1095,13 @@
     var stale = []; for (var st2 = -600; st2 < 0; st2 += 5) stale.push({ flightNo: "T" + st2, status: "ON TIME", _sched: iso(st2) });
     for (var st3 = 5; st3 < 200; st3 += 10) stale.push({ flightNo: "U" + st3, status: "ON TIME", _sched: iso(st3) });
     assert.ok(pagesOf([], stale, 10, NOW).length <= 8, "a day-old schedule doesn't page by the dozen");
+
+    // A flight whose time came after the schedule copy was fetched can't be called delayed without evidence (parked).
+    var unk = [{ flightNo: "K1", status: "ON TIME", _sched: iso(-30), _unknown: true }, { flightNo: "K2", status: "ON TIME", _sched: iso(-31) }, { flightNo: "K3", status: "ON TIME", _sched: iso(20) }];
+    var um = mergeColumn([], unk, 10, NOW);
+    assert.strictEqual(um.filter(function (r) { return r.flightNo === "K1"; })[0].status, "ON TIME", "no evidence: not marked delayed");
+    assert.strictEqual(um.filter(function (r) { return r.flightNo === "K2"; })[0].status, "DELAYED");
+    assert.strictEqual(checkLate([{ flightNo: "AC1", status: "ON TIME", _sched: iso(-30), _unknown: true }], { ACA1: { alt_baro: "ground" } }, false, NOW)[0]._unknown, false, "parked: evidence");
 
     // No cap on delayed flights: all of them, in time order, then what's next.
     var dl = []; for (var q2 = 0; q2 < 14; q2++) dl.push({ flightNo: "D" + q2, status: "ON TIME", _sched: iso(-70 + q2 * 3) });
