@@ -477,7 +477,12 @@
     function render(idx) {
       mode = idx;
       last.departures = visible(last, 0); last.arrivals = visible(last, 1);
-      titleEl.textContent = MODES[mode] + (window.FlightAPI.isHome() ? "" : " \u00b7 " + window.FlightAPI.airport().iata);
+      titleEl.textContent = MODES[mode];
+      if (!window.FlightAPI.isHome()) {   // "DEPARTURES · YYZ"; the phone puts the airport on its own line
+        var sep = document.createElement("span"), ap = document.createElement("span");
+        sep.className = "sep"; sep.textContent = " \u00b7 "; ap.className = "ap"; ap.textContent = window.FlightAPI.airport().iata;
+        titleEl.appendChild(sep); titleEl.appendChild(ap);
+      }
       var ps = mode === 0 ? last.depPages : last.arrPages;
       if (ps && ps.length > 1) {   // a busy airport's time slot: (1/3)
         var pg = document.createElement("span");
@@ -1118,6 +1123,16 @@
         var step = (v === "arr" ? 1 : 0) - mode;   // refresh() moves relative to the board shown (-1 before the first)
         if (mapOn) { showMenu(false); mapOn = false; map.hide(); wrap.style.visibility = ""; titleEl.style.visibility = ""; if (window.FlapSound) window.FlapSound.crackle(false); }
         refresh(step); restartCycle();
+      },
+      pager: function () {   // a busy airport's board: {n: page up, of: pages}, else null
+        var ps = last && !mapOn && mode >= 0 ? (mode === 0 ? last.depPages : last.arrPages) : null;
+        return ps && ps.length > 1 ? { n: Math.min(page[mode], ps.length - 1) + 1, of: ps.length } : null;
+      },
+      turn: function (d) {   // to the previous (-1) / next (1) page of this board
+        var ps = last && !mapOn && mode >= 0 ? (mode === 0 ? last.depPages : last.arrPages) : null;
+        if (!ps || ps.length < 2) return;
+        page[mode] = (Math.min(page[mode], ps.length - 1) + d + ps.length) % ps.length;
+        render(mode); restartCycle();
       },
       menu: function () {   // the quick menu without TRACK, ZOOM and PAN, which the phone has its own controls for
         var NAMES = { 3: "RADIO", 4: "WEATHER", 5: "FLY HOME", 6: "ALERTS", 7: "SETTINGS" };

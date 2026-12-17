@@ -54,6 +54,7 @@
     plus: svg('<path d="M12 6v16M4 14h16"' + STROKE + "/>"),
     minus: svg('<path d="M4 14h16"' + STROKE + "/>"),
     back: svg('<path d="M15 6l-7 8 7 8"' + STROKE + "/>"),
+    next: svg('<path d="M9 6l7 8-7 8"' + STROKE + "/>"),
     share: svg('<path d="M12 17V5M8 9l4-4 4 4M6 13v9h12v-9"' + STROKE + "/>"),
     close: svg('<path d="M6 8l12 12M18 8L6 20"' + STROKE + "/>"),
     more: svg('<circle cx="12" cy="7" r="1.6" fill="currentColor"/><circle cx="12" cy="14" r="1.6" fill="currentColor"/><circle cx="12" cy="21" r="1.6" fill="currentColor"/>')
@@ -135,6 +136,9 @@
     if (navigator.share) navigator.share({ title: t + " \u00b7 RADAR", url: url }).catch(function () {});
     else if (navigator.clipboard) navigator.clipboard.writeText(url).then(function () { msg.textContent = "LINK COPIED"; setTimeout(function () { msg.textContent = ""; }, 3000); });
   });
+  // Pages of a busy airport's board: previous, "1/3", next (shown only when there is more than one).
+  var pager = mk("div", "m-pager", "", "<button>" + ICON.back + "</button><span></span><button>" + ICON.next + "</button>");
+  pager.addEventListener("click", function (e) { var b = e.target.closest("button"); if (b && ui()) { ui().turn(b === pager.firstChild ? -1 : 1); sync(); } });
   var back = mk("button", "m-back", "", ICON.back);
   back.addEventListener("click", function () { press(10009); sync(); });
   var kb = mk("div", "m-kb", "", '<button id="m-kbback">' + ICON.back + '</button><div id="m-kbmsg"></div><input id="m-kbin"' + NATIVE + ' enterkeyhint="search">');
@@ -154,6 +158,9 @@
     root.classList.toggle("trk", trk);
     [].forEach.call(tabs.children, function (b) { b.classList.toggle("on", b.dataset.v === v); });
     trkClose.style.display = share.style.display = trk && !st && !kbd ? "block" : "none";
+    var pg = u.pager();
+    pager.style.display = pg && v !== "map" && !st && !kbd ? "flex" : "none";
+    if (pg) pager.children[1].textContent = pg.n + "/" + pg.of;
     back.style.display = st && !kbd ? "block" : "none";
     kb.style.display = kbd ? "flex" : "none";
     if (kbd) {
@@ -210,7 +217,7 @@
   // Gestures. While fingers are down the map canvases only move by CSS; the map is told once, when they lift
   // (one redraw, one traffic fetch). Drag pans, pinch zooms a level or two, double-tap zooms in there; a tap on a
   // plane tracks it, on an airport switches to it.
-  var SKIP = "#m-top, #m-sug, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-trkclose, #m-share, #m-back, #m-kb, #track-panel, #settings, #alert, #wx-metar";
+  var SKIP = "#m-top, #m-sug, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-pager, #m-trkclose, #m-share, #m-back, #m-kb, #track-panel, #settings, #alert, #wx-metar";
   var canvases = function () { return document.querySelectorAll("canvas.map"); };
   function xform(t, origin) { [].forEach.call(canvases(), function (c) { c.style.transformOrigin = origin || "0 0"; c.style.transform = t; }); }
   function pts() { return Object.keys(ptr).map(function (k) { return ptr[k]; }); }
