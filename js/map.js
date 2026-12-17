@@ -153,7 +153,7 @@
 
   // A line wholly outside the view (by its lon/lat box, worked out once): skip it.
   // Boxes wider than 90deg, or split by the wrap seam, are always drawn.
-  function offScreen(l) {
+  function lineBox(l) {   // [west, south, east, north], worked out once
     var bb = l._bb;
     if (!bb) {
       bb = [180, 90, -180, -90];
@@ -163,10 +163,33 @@
       }
       l._bb = bb;
     }
+    return bb;
+  }
+  function offScreen(l) {
+    var bb = lineBox(l);
     if (bb[2] - bb[0] > 90) return false;
     var lo = project(bb[1], bb[0]), hi = project(bb[3], bb[2]);
     if (hi[0] < lo[0]) return false;
     return hi[0] < 0 || lo[0] > W || lo[1] < 0 || hi[1] > H;
+  }
+
+  // Is there water (a coast or lake line) in the box {west, south, east, north}? Ships are only asked for where there is.
+  // True when no coastline data has loaded.
+  function waterIn(b) {
+    var w = typeof window !== "undefined" ? window : {}, land = w.FLIGHT_LAND || {}, geo = w.FLIGHT_GEO || {}, world = w.FLIGHT_WORLD || {};
+    var sets = [land.coast, land.lakes, geo.coast, world.c50].filter(function (x) { return x && x.length; });
+    if (!sets.length) return true;
+    return sets.some(function (lines) {
+      return lines.some(function (l) {
+        var bb = lineBox(l);
+        if (bb[2] < b.west || bb[0] > b.east || bb[3] < b.south || bb[1] > b.north) return false;
+        for (var i = 1; i < l.length; i++) {
+          var a = l[i - 1], c = l[i];   // [lon, lat]
+          if (Math.max(a[0], c[0]) >= b.west && Math.min(a[0], c[0]) <= b.east && Math.max(a[1], c[1]) >= b.south && Math.min(a[1], c[1]) <= b.north) return true;
+        }
+        return false;
+      });
+    });
   }
 
   // n+1 points along the great circle a -> b ({lat, lon}), as [lat, lon].
@@ -619,7 +642,9 @@
       if (document.hidden || ZOOM > 1 || Date.now() - lastShipFetch < SHIP_MS - 5000) return;   // stay under the rate limit
       lastShipFetch = Date.now();
       var dLat = (H / 2) / (60 * PX_PER_NM), dLon = (W / 2) / (60 * Math.cos(CENTER.lat * Math.PI / 180) * PX_PER_NM);
-      window.FlightAPI.getShips({ west: CENTER.lon - dLon, south: CENTER.lat - dLat, east: CENTER.lon + dLon, north: CENTER.lat + dLat })
+      var box = { west: CENTER.lon - dLon, south: CENTER.lat - dLat, east: CENTER.lon + dLon, north: CENTER.lat + dLat };
+      if (!waterIn(box)) { if (ships.length) { ships = []; trails = {}; draw(); } return; }   // inland: nothing to ask Pelyr
+      window.FlightAPI.getShips(box)
         .then(function (list) {
           var now = Date.now(), seen = {};
           list.forEach(function (sh) { seen[sh.mmsi] = 1; trails[sh.mmsi] = addTrail(trails[sh.mmsi] || [], sh, now); });
@@ -1480,6 +1505,15 @@
     assert.ok(Math.abs(north[1] - BLEED_Y) < 1e-6 && Math.abs(north[0] - W / 2) < 1e-6);
     var east = project(CENTER.lat, CENTER.lon + 10 / (60 * Math.cos(CENTER.lat * Math.PI / 180)));
     assert.ok(Math.abs(east[0] - (W / 2 + 10 * PX_PER_NM)) < 1e-6, "10nm east = 10nm of px");
+
+    // Water in view: a coast or lake segment inside the box; inland (or no data yet) asks accordingly.
+    var box = { west: -80, south: 43, east: -79, north: 44 };
+    assert.strictEqual(waterIn(box), true, "no coastline data loaded: ask anyway");
+    global.window = { FLIGHT_LAND: { coast: [[[-79.5, 43.3], [-79.4, 43.4]]], lakes: [] } };
+    assert.strictEqual(waterIn(box), true, "a shore inside the view");
+    assert.strictEqual(waterIn({ west: -105, south: 39, east: -104, north: 40 }), false, "inland: no water, no ships to ask for");
+    assert.strictEqual(waterIn({ west: -79.45, south: 43.0, east: -79.0, north: 43.6 }), true, "a segment crossing the view's edge counts");
+    delete global.window;
 
     // Zoom + wrap: at world zoom 1deg of lon = 1deg of lat on screen; the far side of the antimeridian lands beside the centre.
     setCenter(0, 179, 4);

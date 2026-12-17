@@ -550,9 +550,9 @@
 
   // The rows worth showing "now", in this order of priority: flights 15+ minutes past their time that haven't left or
   // landed (delayed), then upcoming, then gone (DEPARTED/ARRIVED) rows for context. Under DELAYED_MS a flight is
-  // probably just gone (a schedule can be hours old and not know). Every late row stays, in time order with the rest.
+  // probably just gone, and past LATE_MS too (a schedule can be hours old and not know). Every late row stays, in time order with the rest.
   // o.back (ms): with no late rows, keep every gone row that recent.
-  var DELAYED_MS = 15 * 60000, UPCOMING_MIN = 4;
+  var DELAYED_MS = 15 * 60000, LATE_MS = 2 * 3600000, UPCOMING_MIN = 4;   // delayed: 15 minutes to 2 hours past its time
   function windowNow(rows, n, nowMs, o) {
     o = o || {};
     var byTime = function (a, b) { return a._sched < b._sched ? -1 : a._sched > b._sched ? 1 : 0; };
@@ -561,7 +561,7 @@
       var t = r._sched ? naiveMs(r._sched) : NaN, ago = nowMs - t;
       if (!r._sched || /^(DEPART|ARRIV)/.test(r.status)) gone.push(r);
       else if (ago <= 0) coming.push(r);
-      else if (ago >= DELAYED_MS) late.push(r);
+      else if (ago >= DELAYED_MS && ago <= LATE_MS && r.status !== "SCHEDULED") late.push(r);   // SCHEDULED: a stand-in schedule that knows nothing of today
       else gone.push(r);
     });
     gone = gone.filter(function (r) { return r._sched && naiveMs(r._sched) <= nowMs; });   // a gone row from the future (left early) is no context
@@ -578,7 +578,7 @@
     var delayed = yvr.filter(function (r) { return isLate(r, nowMs); }).length;
     var all = mergeColumn(live, yvr, n * MAX_PAGES + delayed, nowMs, { back: PAGE_BACK_MS });
     var near = all.filter(function (r) { return Math.abs(r._ms - nowMs) <= BUSY_NEAR_MS; }).length;
-    var late = all.filter(function (r) { return !r._live && nowMs - r._ms >= DELAYED_MS && !/^(DEPART|ARRIV)/.test(r.status); }).length;
+    var late = all.filter(function (r) { var ago = nowMs - r._ms; return !r._live && ago >= DELAYED_MS && ago <= LATE_MS && !/^(DEPART|ARRIV|SCHEDULED)/.test(r.status); }).length;
     if (near <= BUSY_ROWS && late <= n - UPCOMING_MIN) return [mergeColumn(live, yvr, n, nowMs)];
     var pages = [];
     for (var i = 0; i < all.length; i += n) pages.push(all.slice(i, i + n));
@@ -633,7 +633,7 @@
     var m = /^([A-Z0-9]{2})(\d{1,4})$/.exec(r.flightNo || ""), icao = m && airlineIcao[m[1]];
     return icao ? icao + m[2] : "";
   }
-  function isLate(r, nowMs) { return !!r._sched && !/^(DEPART|ARRIV)/.test(r.status) && nowMs - naiveMs(r._sched) >= DELAYED_MS; }
+  function isLate(r, nowMs) { var ago = nowMs - naiveMs(r._sched || ""); return !!r._sched && !/^(DEPART|ARRIV|SCHEDULED)/.test(r.status) && ago >= DELAYED_MS && ago <= LATE_MS; }
   function seenLate(rows, nowMs) {   // -> Promise<{callsign: aircraft}>
     var late = rows.filter(function (r) { return isLate(r, nowMs); }).slice(-LATE_CHECK_MAX), airlines = {};
     late.forEach(function (r) { var m = /^([A-Z0-9]{2})\d{1,4}$/.exec(r.flightNo || ""); if (m && !r.callSign) airlines[m[1]] = true; });
@@ -1080,6 +1080,15 @@
     var ck = checkLate(lr, { ACA1: { alt_baro: 31000 }, EIN126: { alt_baro: "ground" }, ACA2: { alt_baro: 100 } }, false, NOW);
     assert.strictEqual(ck[0].status, "ON TIME", "parked stays as it was"); assert.strictEqual(ck[1].status, "DEPARTED"); assert.strictEqual(ck[2].status, "ON TIME", "under 15 minutes isn't checked");
     assert.strictEqual(checkLate([lr[1]], { ACA1: { alt_baro: "ground" } }, true, NOW)[0].status, "ARRIVED");
+    // A stand-in schedule (out of AeroDataBox credit: yesterday's, all SCHEDULED) says nothing of who left: not delayed.
+    var standin = []; for (var sm = -600; sm < 600; sm += 6) standin.push({ flightNo: "S" + sm, status: "SCHEDULED", _sched: iso(sm) });
+    assert.strictEqual(pagesOf([], standin, 10, NOW).length, 1, "stand-in rows don't page");
+
+    // A stale schedule (hours old) makes every flight since look late; past 2 hours they are treated as gone.
+    var stale = []; for (var st2 = -600; st2 < 0; st2 += 5) stale.push({ flightNo: "T" + st2, status: "ON TIME", _sched: iso(st2) });
+    for (var st3 = 5; st3 < 200; st3 += 10) stale.push({ flightNo: "U" + st3, status: "ON TIME", _sched: iso(st3) });
+    assert.ok(pagesOf([], stale, 10, NOW).length <= 8, "a day-old schedule doesn't page by the dozen");
+
     // No cap on delayed flights: all of them, in time order, then what's next.
     var dl = []; for (var q2 = 0; q2 < 14; q2++) dl.push({ flightNo: "D" + q2, status: "ON TIME", _sched: iso(-70 + q2 * 3) });
     for (var q3 = 0; q3 < 12; q3++) dl.push({ flightNo: "E" + q3, status: "ON TIME", _sched: iso(2 + q3 * 4) });

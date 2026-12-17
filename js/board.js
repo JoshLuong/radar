@@ -1104,11 +1104,28 @@
         .catch(function (e) { console.warn("board prefetch failed:", e); });
     }
 
+    var DOUBLE_MS = 300, tap = null;   // tap: a left/right press on a paged board, waiting for a second
+    function pageCount() { var ps = last && mode >= 0 ? (mode === 0 ? last.depPages : last.arrPages) : null; return ps ? ps.length : 0; }
+    function turnPage(d) {   // to the previous (-1) / next (1) page of this board
+      var n = pageCount();
+      if (n < 2 || mapOn) return;
+      page[mode] = (Math.min(page[mode], n - 1) + d + n) % n;
+      render(mode); restartCycle();
+    }
+    function flushTap() { if (tap) { clearTimeout(tap.t); var c = tap.code; tap = null; turnPage(c === 37 ? -1 : 1); } }
     document.addEventListener("keydown", function (e) {
       // typing or in SETTINGS: keys stay there, alert or not
       if ((kbd || settings ? false : alertKey(e.keyCode)) || menuKey(e.keyCode)) { if (e.keyCode === 10009) e.preventDefault(); return; }
       if (e.keyCode === 38 || e.keyCode === 40) { setMap(!mapOn); restartCycle(); return; }
       if (e.keyCode !== 37 && e.keyCode !== 39) return;
+      if (!mapOn && pageCount() > 1) {   // a paged board: one press turns the page, two switch DEP / ARR
+        if (e.repeat) return;
+        if (tap && tap.code === e.keyCode) { clearTimeout(tap.t); tap = null; refresh(1); restartCycle(); return; }
+        flushTap();
+        var code = e.keyCode;
+        tap = { code: code, t: setTimeout(function () { tap = null; turnPage(code === 37 ? -1 : 1); }, DOUBLE_MS) };
+        return;
+      }
       if (mapOn) { showMenu(false); mapOn = false; map.hide(); wrap.style.visibility = ""; titleEl.style.visibility = ""; if (window.FlapSound) window.FlapSound.crackle(false); }
       refresh(e.keyCode === 37 ? -1 : 1);
       restartCycle();
@@ -1128,12 +1145,7 @@
         var ps = last && !mapOn && mode >= 0 ? (mode === 0 ? last.depPages : last.arrPages) : null;
         return ps && ps.length > 1 ? { n: Math.min(page[mode], ps.length - 1) + 1, of: ps.length } : null;
       },
-      turn: function (d) {   // to the previous (-1) / next (1) page of this board
-        var ps = last && !mapOn && mode >= 0 ? (mode === 0 ? last.depPages : last.arrPages) : null;
-        if (!ps || ps.length < 2) return;
-        page[mode] = (Math.min(page[mode], ps.length - 1) + d + ps.length) % ps.length;
-        render(mode); restartCycle();
-      },
+      turn: turnPage,
       menu: function () {   // the quick menu without TRACK, ZOOM and PAN, which the phone has its own controls for
         var NAMES = { 3: "RADIO", 4: "WEATHER", 5: "FLY HOME", 6: "ALERTS", 7: "SETTINGS" };
         return shown().filter(function (m) { return MENU.indexOf(m) > 2; })
