@@ -6,7 +6,7 @@ let calls = 0;
 let dead = "";   // a key whose RapidAPI credit is gone
 const used = [];
 globalThis.fetch = async (u, o) => { calls++; const k = o.headers["x-rapidapi-key"]; used.push(k); return k === dead ? new Response("{}", { status: 429, headers: { "x-ratelimit-api-units-remaining": "0", "x-ratelimit-api-units-reset": "1000" } }) : new Response('{"ok":1}', { headers: { "x-ratelimit-api-units-remaining": "300", "x-ratelimit-api-units-reset": "1000" } }); };
-const ask = (p, h = { referer: "http://x/" }) => proxy.fetch(new Request("http://x" + p, { headers: h }), { cache, ADB_KEY: "k", ADB_KEY2: "k2" });
+const ask = (p, h = { referer: "http://x/" }) => proxy.fetch(new Request("http://x" + p, { headers: h }), { cache, ADB_KEY: "k", ADB_KEY_2: "k2" });
 
 assert.strictEqual((await ask("/adb/flights/number/AC1", {})).status, 403, "not from our pages");
 const a = await ask("/adb/flights/airports/iata/YVR/2026-12-17T10:00/2026-12-17T22:00?x=1");

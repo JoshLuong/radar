@@ -21,3 +21,6 @@ local_config.js
 # Web build (build_web.sh) + Worker secrets for wrangler dev
 .wrangler/
 .dev.vars
+
+# Which RapidAPI account each key belongs to (private)
+KEYS.local.md

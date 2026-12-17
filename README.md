@@ -75,11 +75,11 @@ Every API below is free or on a free plan. "Via function" means the web build ca
 The account is small and every device draws on it, so on the web build `proxy.js` answers `/adb/*` from a shared store (Netlify Blobs; a temp file in `dev-web.mjs`):
 
 - **One copy per airport** (any time window) or per flight, kept 8 hours (a miss, such as a 404, 1 hour). Devices read the copy and its `x-cached-at` time.
-- **Daily budget, per key:** at most 12 units a day per key are spent upstream, and none once that key's account balance (read from the response headers) is down to 10. A backup key (`ADB_KEY2`) takes over when the main one hits either limit. With no key left it serves the last copy (up to 48 hours old), else answers 429.
+- **Daily budget, per key:** at most 12 units a day per key are spent upstream, and none once that key's account balance (read from the response headers) is down to 10. Backup keys (`ADB_KEY2`, `ADB_KEY3`) take over, in order, when the one before hits either limit. With no key left it serves the last copy (up to 48 hours old), else answers 429.
 - **Own pages only:** `/adb/*` rejects requests that don't come from the site itself. This is a speed bump; the daily budget is the real protection.
 - **Lazy:** a schedule is fetched when DEP/ARR is opened, not when you tap an airport on the map.
 - **Coverage check:** AeroDataBox lists, free, the airports it has schedules for. That list is kept a week (here and in the browser/TV), and a board for any other airport doesn't spend the 2 units; it runs on live aircraft alone.
-- **The TV uses it too:** `js/schedule.js` asks the web app's copy first (sending `x-radar: tv`, since the TV's origin isn't the site's), and calls AeroDataBox itself with `adbKey`, then `adbKey2`, only if the web app can't be reached. It counts those direct calls per key and moves to the backup when the main key's balance is low.
+- **The TV uses it too:** `js/schedule.js` asks the web app's copy first (sending `x-radar: tv`, since the TV's origin isn't the site's), and calls AeroDataBox itself with `adbKey`, then `adbKey2`, then `adbKey3`, only if the web app can't be reached. It counts those direct calls per key and moves to the backup when the main key's balance is low.
 - Test: `node proxy.test.mjs`.
 
 ## Setup
@@ -92,6 +92,7 @@ window.FLIGHT_CONFIG = {
   pelyrKey: "<Pelyr key>",
   adbKey: "<AeroDataBox RapidAPI key>",
   adbKey2: "<optional backup key, used when adbKey runs low>",
+  adbKey3: "<optional second backup>",
   home: { lat: 0, lon: 0, label: "HOME" }   // default until SETTINGS > HOME
 };
 ```
@@ -128,7 +129,7 @@ for f in api schedule map errors board alerts; do node js/$f.js; done
 - **Phone layer** (`web/mobile.js`, `web/mobile.css`, active only under `html.mobile`, set by `web/config.js` on a touch screen narrower than 600 px or with `?mobile`): opens on the map; search pill (native keyboard) to track a flight, gear for settings, zoom buttons, a `⋮` button that expands the quick menu, and MAP / DEPARTURES / ARRIVALS tabs. Settings are a full page; HOME and AIRPORT text entry uses the native keyboard. Map gestures: drag pans, pinch zooms, double-tap zooms in, tap a plane tracks it; the map only moves by CSS while fingers are down and is told once on release (one fetch). Alerts drop in from the top like a notification (swipe up to dismiss). It drives the board only through `window.FlightUI` (`js/board.js`), whose hooks are additions the TV never calls. The boards keep their 1920 px width and scroll sideways. "Add to Home Screen" installs it full screen; it keeps the screen awake.
 - **Share links:** `/track/CALLSIGN` opens the map on that flight. `proxy.js` serves the page with the flight in its link-preview tags; while you track, the address follows the flight, and the phone card has a share button.
 - **Backend:** `netlify/functions/api.js` serves `proxy.js` on `/adsb/*`, `/pelyr/*`, `/adb/*`, `/awc/*`, `/opensky/*`, `/track/*`. It adds the keys server-side, so they never reach the browser.
-- **Environment variables** (Project configuration → Environment variables, marked secret): `ADB_KEY`, `ADB_KEY2` (optional backup), `PELYR_KEY`. A change needs a new deploy to take effect.
+- **Environment variables** (Project configuration → Environment variables, marked secret): `ADB_KEY`, `ADB_KEY2`, `ADB_KEY3` (the last two optional backups; `ADB_KEY_2` / `ADB_KEY_3` work too), `PELYR_KEY`. A change needs a new deploy to take effect.
 - **Logs:** Netlify → Functions → `api` shows each call. Nothing runs unless a page requests it; there are no scheduled jobs.
 
 ## Limits to know

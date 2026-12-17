@@ -96,16 +96,16 @@
     for (var i = 0; i < keys.length; i++) if (keys[i] && spend(st, CALLS, nowUtc, i, true)) return i;
     capped(); return -1;
   }
-  function keysOf(deps) { var c = (typeof window !== "undefined" && window.FLIGHT_CONFIG) || {}; return deps.key != null ? [deps.key] : [c.adbKey || "", c.adbKey2 || ""]; }
+  function keysOf(deps) { var c = (typeof window !== "undefined" && window.FLIGHT_CONFIG) || {}; return deps.key != null ? [deps.key] : [c.adbKey || "", c.adbKey2 || "", c.adbKey3 || ""]; }
   function capped() { if (typeof window !== "undefined" && window.FlightErrors) window.FlightErrors.show("AERODATABOX  \u00b7  MONTHLY LIMIT REACHED"); return false; }
   var viaServer = apiBase != null;   // proxy.js: one shared cache and budget for every device, so no per-browser counting
-  // i: which key (0 the main one, 1 the backup), each with its own count and RapidAPI balance.
+  // i: which key (0 the main one, 1 and 2 the backups), each with its own count and RapidAPI balance.
   function spend(st, n, nowUtc, i, quiet) {
     if (!st || viaServer) return true;
-    var sfx = i ? "b" : "", out = quiet ? function () { return false; } : capped;
+    var sfx = i ? "-" + i : "", out = quiet ? function () { return false; } : capped;
     var k = "adb:" + new Date(nowUtc).toISOString().slice(0, 7) + sfx, used = Number(st.getItem(k)) || 0;
     if (used + n > CAP) return out();
-    var lim = null; try { lim = JSON.parse(st.getItem("adb:limits" + (i ? "2" : ""))); } catch (e) {}
+    var lim = null; try { lim = JSON.parse(st.getItem("adb:limits" + (i ? i + 1 : ""))); } catch (e) {}
     var left = lim && Number(lim["x-ratelimit-api-units-remaining"]);
     if (lim && lim._resetAt > nowUtc && left - n * UNITS_PER_CALL < UNITS_FLOOR) return out();
     st.setItem(k, String(used + n));
@@ -259,7 +259,7 @@
     var reset = Number(seen["x-ratelimit-api-units-reset"]);   // seconds until the monthly reset
     if (reset) seen._resetAt = Date.now() + reset * 1000;
     console.log("AeroDataBox limits:", JSON.stringify(seen));
-    if (st) { try { st.setItem("adb:limits" + (i ? "2" : ""), JSON.stringify(seen)); } catch (e) {} }
+    if (st) { try { st.setItem("adb:limits" + (i ? i + 1 : ""), JSON.stringify(seen)); } catch (e) {} }
   }
   function store() { try { return window.localStorage; } catch (e) { return null; } }
   function usage(nowUtc) {

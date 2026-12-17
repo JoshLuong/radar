@@ -33,8 +33,8 @@ async function adb(req, env, u) {
   const day = new Date(now).toISOString().slice(0, 10);
   let b = (await env.cache.get("budget")) || {};
   if (b.day !== day) b = { day, keys: (b.keys || []).map((k) => ({ left: k.left, resetAt: k.resetAt, spent: 0 })) };   // a new day: spend resets, the account's balance is kept
-  // The main key, then the backup (ADB_KEY2) once the main one is spent for the day or its account is nearly out.
-  const keys = [env.ADB_KEY, env.ADB_KEY2].filter(Boolean);
+  // The main key, then the backups (ADB_KEY2, ADB_KEY3) once the main one is spent for the day or its account is nearly out.
+  const keys = [env.ADB_KEY, env.ADB_KEY2 || env.ADB_KEY_2, env.ADB_KEY3 || env.ADB_KEY_3].filter(Boolean)   // ADB_KEY_2/_3 spellings accepted too;
   let failed = null;
   for (let i = 0; i < keys.length; i++) {
     const s = b.keys[i] || (b.keys[i] = { spent: 0 });
