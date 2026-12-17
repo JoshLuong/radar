@@ -7,6 +7,7 @@ window.FLIGHT_CONFIG = {
   apiBase: "",           // same origin: proxy.js proxies /adsb, /pelyr, /adb, /awc, /opensky
   pelyrKey: "worker",    // stand-ins that switch ships and AeroDataBox on; the backend sends the real keys
   adbKey: "worker",
+  holdPanel: true,       // map.js: the tracked flight's card appears once, when its route and times are in
   fixedLight: true,      // no OLED here: board.js skips the day/night dimming and its setting
   yvrApi: false          // yvr.ca's Cloudflare blocks the backend (AWS): YVR's schedule comes from AeroDataBox
 };

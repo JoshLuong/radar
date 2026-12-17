@@ -1193,8 +1193,11 @@
             } else trk.radioCand = null;
           }
           trk.landing = !(trk.route && pt(trk.route.to)) ? landingAt(f, guessFields()) : null;
+          var ready = function () { if (trk && trk.hex === hex && !trk.ready) { trk.ready = true; renderPanel(); } };
+          if (!f.cs) ready();
           if (!trk.asked && f.cs) {
             trk.asked = true;
+            setTimeout(ready, 10000);   // a slow lookup must not hold the card back for good
             window.FlightAPI.route(f.cs).then(function (r) {
               if (!trk || trk.hex !== hex) return;
               trk.route = r; renderPanel();
@@ -1214,7 +1217,7 @@
                 if (trk.label === f.cs && trk.route && trk.route.iata) trk.label = trk.route.iata;   // AC123 over ACA123
                 checkOrigin(); renderPanel();
               });
-            });
+            }).then(ready, ready);
           }
           if (!trk.locked) { trk.locked = true; repan(true); }
         }
@@ -1287,7 +1290,9 @@
       var tm = trk.times, end = function (e, tag) { return e && e.time ? tag + " " + e.time + (e.at ? " " + e.at : "") : ""; };
       var times = tm ? [end(tm.dep, "DEP"), end(tm.arr, "ARR")].filter(Boolean).join("  \u00b7  ") : "";
       if (times) lines.push(times);
-      if (!f) lines.push("SEARCHING");
+      var hold = window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.holdPanel && !trk.ready;   // web: one reveal, once the route and times are in
+      if (hold) lines = [lines[0]];
+      if (!f || hold) lines.push("SEARCHING");
       else {
         var em = emOf(f);
         if (em) lines.push(em);   // no source says when the squawk began

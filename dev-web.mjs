@@ -7,8 +7,8 @@ const root = path.resolve("dist/web"), PORT = 8080;
 const types = { html: "text/html", js: "text/javascript", css: "text/css", png: "image/png", webmanifest: "application/manifest+json", wav: "audio/wav", mp4: "video/mp4" };
 http.createServer(async (req, res) => {
   const u = new URL(req.url, "http://x");
-  if (/^\/(adsb|pelyr|adb|awc|opensky)\//.test(u.pathname)) {
-    const r = await proxy.fetch(new Request("http://x" + req.url), env);
+  if (/^\/(adsb|pelyr|adb|awc|opensky|track)\//.test(u.pathname)) {
+    const r = await proxy.fetch(new Request("http://" + req.headers.host + req.url), env);
     res.writeHead(r.status, Object.fromEntries(r.headers)); return res.end(Buffer.from(await r.arrayBuffer()));
   }
   const f = path.join(root, u.pathname === "/" ? "index.html" : u.pathname);

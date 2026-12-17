@@ -13,6 +13,21 @@
   document.addEventListener("pointerdown", keepAwake);   // some browsers only grant it after a touch
   keepAwake();
 
+  // /track/CALLSIGN opens the map on that flight (a shared link); while tracking, the address follows the flight.
+  var shared = /^\/track\/([A-Za-z0-9]{2,12})\/?$/.exec(location.pathname), opening = !!shared;
+  function openShared() {
+    var u = window.FlightUI;
+    if (!shared || !u) return;
+    u.show("map");
+    u.track(shared[1].toUpperCase(), function (m) { opening = false; if (m) history.replaceState(null, "", "/"); });
+    shared = null;
+  }
+  window.addEventListener("flightui", openShared); openShared();
+  setInterval(function () {
+    var u = window.FlightUI, t = u && !opening && u.tracking(), want = t ? "/track/" + encodeURIComponent(t) : "/";
+    if (u && !opening && location.pathname !== want) history.replaceState(null, "", want);
+  }, 1000);
+
   if (!root.classList.contains("mobile")) return;
 
   var $ = function (id) { return document.getElementById(id); };
