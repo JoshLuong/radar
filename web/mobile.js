@@ -45,7 +45,7 @@
   var NATIVE = ' type="text" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="characters"';
 
   // Search pill (track a flight) + settings, map only.
-  var top = mk("form", "m-top", "m-maponly", '<input id="m-q"' + NATIVE + ' placeholder="FLIGHT OR AIRPORT" enterkeyhint="search" maxlength="16">');
+  var top = mk("form", "m-top", "m-maponly", '<input id="m-q"' + NATIVE + ' placeholder="TRACK FLIGHT OR AIRPORT" enterkeyhint="search" maxlength="16">');
   var msg = mk("div", "m-msg", "m-maponly");
   var q = $("m-q");
   // Letters only might be an airport (code or city): suggestions list below; a digit means a flight.
@@ -161,28 +161,52 @@
     else if ((hit = t.closest("#alert .btn"))) pick(hit, "#alert .btn", 37, 39, ev);
     sync();
   });
-  // Map gestures. While fingers are down the map canvases only move by CSS; the map is told once, when they lift
-  // (one redraw, one traffic fetch). Drag pans, pinch zooms a level or two, double-tap zooms in there, tap a plane tracks it.
-  var ptr = {}, g = null, lastTap = null;
+  // Tap boxes: an invisible box over each plane (icon and label) and airport, placed in the page's own units, so the
+  // browser does the hit-testing. (Under CSS zoom some browsers report pointer x/y and rects in different units, so
+  // working out which plane was tapped from x/y misses.)
+  var hitEl = mk("div", "m-hit"), cells = {}, found = {}, ptr = {}, g = null, lastTap = null, kCal = 0;
+  function mapMode() { return !!ui() && root.classList.contains("map-on") && !root.classList.contains("m-sheet") && ui().view() === "map"; }
+  function refreshTargets() {
+    hitEl.style.display = mapMode() ? "block" : "none";
+    if (!mapMode() || g) return;   // not while a finger is down: the box under it must stay put
+    var t = ui().targets(), seen = {};
+    function place(key, kind, x, y, w, h, cx) {   // cx: shift of the box centre from (x, y), px
+      var c = cells[key];
+      if (!c) { c = cells[key] = document.createElement("div"); c.className = "m-t " + kind; c.dataset.k = key; c.dataset.kind = kind; hitEl.appendChild(c); }
+      c.style.left = (x + cx - w / 2 - 16) + "px"; c.style.top = (y - h / 2 - 8) + "px"; c.style.width = w + "px"; c.style.height = h + "px";   // map px -> the canvas sits at -16, -8
+      seen[key] = 1;
+    }
+    found = {};
+    t.ports.forEach(function (o) { var k = "a:" + o.port.iata; found[k] = o.port; place(k, "port", o.x, o.y, 68, 68, 0); });
+    t.planes.forEach(function (o) { var k = "p:" + o.hex; found[k] = o; place(k, "plane", o.x, o.y, 124, 60, 30); });   // the label sits right of the icon
+    Object.keys(cells).forEach(function (k) { if (!seen[k]) { cells[k].remove(); delete cells[k]; } });
+  }
+  setInterval(refreshTargets, 700);
+  window.addEventListener("flightui", refreshTargets);
+
+  // Gestures. While fingers are down the map canvases only move by CSS; the map is told once, when they lift
+  // (one redraw, one traffic fetch). Drag pans, pinch zooms a level or two, double-tap zooms in there; a tap on a
+  // plane tracks it, on an airport switches to it.
   var SKIP = "#m-top, #m-sug, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-trkclose, #m-back, #m-kb, #track-panel, #settings, #alert, #wx-metar";
   var canvases = function () { return document.querySelectorAll("canvas.map"); };
   function xform(t, origin) { [].forEach.call(canvases(), function (c) { c.style.transformOrigin = origin || "0 0"; c.style.transform = t; }); }
   function pts() { return Object.keys(ptr).map(function (k) { return ptr[k]; }); }
   function spread() { var p = pts(); return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1; }
-  function gestureOn(e) {
-    return !!ui() && root.classList.contains("map-on") && !root.classList.contains("m-sheet") && ui().view() === "map" && !(e.target.closest && e.target.closest(SKIP));
-  }
+  function gestureOn(e) { return mapMode() && !(e.target.closest && e.target.closest(SKIP)); }
   document.addEventListener("pointerdown", function (e) {
     if (!gestureOn(e)) return;
     if (e.isPrimary) { ptr = {}; g = null; xform(""); }   // a first finger starts afresh, whatever a lost lift left behind
-    var cv = canvases()[0];
+    var cv = canvases()[0], t = e.target.closest(".m-t");
     if (!cv) return;
-    if (!g) { var r = cv.getBoundingClientRect(); g = { s: r.width / cv.offsetWidth, left: r.left, top: r.top, w: cv.offsetWidth, h: cv.offsetHeight, mode: "", ratio: 1 }; }
-    ptr[e.pointerId] = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY };
+    // k: page units per pointer unit. Pointer x is usually in screen px (page units * zoom); a tap box's offsetX, which is in
+    // page units, shows what this browser does.
+    if (t && typeof e.offsetX === "number" && e.clientX > 60) { var kk = (parseFloat(t.style.left) + e.offsetX) / e.clientX; if (kk > 0.3 && kk < 3) kCal = kk; }
+    if (!g) g = { k: kCal || 1 / (parseFloat(root.style.zoom) || 1), w: cv.offsetWidth, h: cv.offsetHeight, mode: "", ratio: 1 };
+    ptr[e.pointerId] = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t: t };
     if (pts().length === 2 && g.mode !== "done") {
       var p = pts();
       g.mode = "pinch"; g.d0 = spread(); g.ratio = 1;
-      g.ox = ((p[0].x + p[1].x) / 2 - g.left) / g.s; g.oy = ((p[0].y + p[1].y) / 2 - g.top) / g.s;
+      g.ox = (p[0].x + p[1].x) / 2 * g.k + 16; g.oy = (p[0].y + p[1].y) / 2 * g.k + 8;   // viewport -> canvas px
       xform("");
     }
   });
@@ -196,20 +220,15 @@
     }
     var dx = p.x - p.x0, dy = p.y - p.y0;
     if (g.mode !== "pan" && Math.hypot(dx, dy) < 18) return;   // a finger tap wobbles
-    g.mode = "pan"; g.dx = dx / g.s; g.dy = dy / g.s;
+    g.mode = "pan"; g.dx = dx * g.k; g.dy = dy * g.k;
     xform("translate(" + g.dx + "px," + g.dy + "px)");
   });
   function tap(p) {
-    var mx = (p.x - g.left) / g.s, my = (p.y - g.top) / g.s, hit = ui().planeAt(mx, my, 48), now = Date.now();
-    if (hit) {
-      lastTap = null; setQuick(false); msg.textContent = "";
-      ui().trackPlane(hit);
-    } else if ((hit = ui().airportAt(mx, my, 56))) {
-      lastTap = null; setQuick(false);
-      msg.textContent = hit.iata + " " + String(hit.city || "").toUpperCase();
-      setTimeout(function () { msg.textContent = ""; }, 3000);
-    } else if (lastTap && now - lastTap.t < 350 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 40) {
-      lastTap = null; ui().pan(g.w / 2 - mx, g.h / 2 - my); ui().zoom(-1);
+    var now = Date.now(), f = p.t && found[p.t.dataset.k];
+    if (f && p.t.dataset.kind === "plane") { lastTap = null; setQuick(false); msg.textContent = ""; ui().trackPlane(f); }
+    else if (f) { lastTap = null; setQuick(false); goAirport(f); }
+    else if (lastTap && now - lastTap.t < 350 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 40) {
+      lastTap = null; ui().pan(g.w / 2 - (p.x * g.k + 16), g.h / 2 - (p.y * g.k + 8)); ui().zoom(-1);
     } else lastTap = { t: now, x: p.x, y: p.y };
     sync();
   }
@@ -227,7 +246,7 @@
       if (ok) ui().pan(g.dx, g.dy);
     } else if (g.mode === "" && ok) tap(p);
     if (!pts().length) g = null;
-    sync();
+    sync(); refreshTargets();
   }
   document.addEventListener("pointerup", lift);
   document.addEventListener("pointercancel", lift);

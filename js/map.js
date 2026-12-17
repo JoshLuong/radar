@@ -464,6 +464,11 @@
     return { k: "arrow", len: 16 };
   }
 
+  // Web phones (touchMap): from REGION out only the bigger aircraft, or the map is all dots. YVR's flights stay; the tracked plane is drawn apart.
+  function smallHidden(a) {
+    return ZOOM >= 2 && !a.yvr && typeof window !== "undefined" && !!(window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.touchMap) && kindOf(a.cat, a.type, a.mil).len < 26;
+  }
+
   // Half outlines (right side, nose at y=-1, tail at y=+1); mirrored when drawn.
   var SHAPES = {
     jet:  [[0, -1], [0.08, -0.86], [0.08, -0.2], [0.95, 0.3], [0.95, 0.42], [0.08, 0.14], [0.07, 0.7], [0.36, 0.92], [0.36, 1], [0, 0.95]],
@@ -1032,7 +1037,7 @@
       for (var pass = 0; pass < 2; pass++) {             // other traffic first, YVR flights on top
         for (var i = 0; i < traffic.length; i++) {
           var a = traffic[i];
-          if (a.yvr !== (pass === 1) || (trk && a.hex === trk.hex)) continue;   // the tracked plane is drawn on its own, on top
+          if (a.yvr !== (pass === 1) || (trk && a.hex === trk.hex) || smallHidden(a)) continue;   // the tracked plane is drawn on its own, on top
           var ll = deadReckon(a, now), xy = project(ll[0], ll[1]);
           if (xy[0] < -50 || xy[0] > W + 50 || xy[1] < -20 || xy[1] > H + 20) continue;
           var kind = kindOf(a.cat, a.type, a.mil), k = a.yvr ? 1.2 : 1;
@@ -1095,7 +1100,7 @@
     // Planes on screen now that the picker can land on: [{a, x, y}].
     function pickable(now) {
       if (ZOOM >= 3) return [];
-      return traffic.filter(function (a) { return a.hex; }).map(function (a) {
+      return traffic.filter(function (a) { return a.hex && !smallHidden(a); }).map(function (a) {
         var ll = deadReckon(a, now), xy = project(ll[0], ll[1]);
         return { a: a, x: xy[0], y: xy[1] };
       }).filter(function (p) { return p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H; });
@@ -1424,22 +1429,13 @@
       },
       // Phone gestures: drag the map by (dx, dy) px (stops tracking); the plane within r px of (x, y) as {hex, cs, query}, or null.
       panBy: function (dx, dy) { if (pan) return; var ll = unproject(W / 2 - dx, H / 2 - dy); trackStop(); view(ll[0], ll[1], ZOOM); },
-      portAt: function (x, y, r) {   // the airport (a "jump to" one at this zoom) within r px of (x, y), or null
-        var best = null, bd = r * r;
-        ports().forEach(function (p) {
-          if (!eligible(p, ZOOM)) return;
-          var xy = project(p.lat, p.lon), d = (xy[0] - x) * (xy[0] - x) + (xy[1] - y) * (xy[1] - y);
-          if (d <= bd) { bd = d; best = p; }
-        });
-        return best;
-      },
-      planeAt: function (x, y, r) {
-        var best = null, bd = r * r;
-        pickable(Date.now()).forEach(function (p) {   // the icon or its label (drawn to the right) counts
-          var dy = (p.y - y) * (p.y - y), d = Math.min((p.x - x) * (p.x - x), (p.x + 45 - x) * (p.x + 45 - x)) + dy;
-          if (d <= bd) { bd = d; best = p; }
-        });
-        return best ? { hex: best.a.hex, cs: best.a.cs || "", query: best.a.label || best.a.cs || best.a.hex.toUpperCase() } : null;
+      // Phone taps: where the planes and (from zoom 2, where they are drawn) airports are, in map px, for invisible tap boxes.
+      targets: function () {
+        var now = Date.now();
+        var pl = pickable(now).map(function (p) { return { x: p.x, y: p.y, hex: p.a.hex, cs: p.a.cs || "", query: p.a.label || p.a.cs || p.a.hex.toUpperCase() }; });
+        var pt = ZOOM < 2 ? [] : ports().filter(function (p) { return eligible(p, ZOOM); }).map(function (p) { var xy = project(p.lat, p.lon); return { x: xy[0], y: xy[1], port: p }; })
+          .filter(function (t) { return t.x >= 0 && t.x <= W && t.y >= 0 && t.y <= H; }).slice(0, 150);
+        return { planes: pl, ports: pt };
       },
       panPort: function () { return pan && pan.port; },
       panPick: function () { var p = pan && pan.port; pan = null; if (p) this.setView(p.lat, p.lon, HOME_ZOOM); return p; },

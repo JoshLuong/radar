@@ -2,7 +2,7 @@
 <widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets" id="http://ambiframe.org/flightboard" version="1.1.2" viewmodes="fullscreen">
     <tizen:application id="flightbrd1.flightboard" package="flightbrd1" required_version="3.0"/>
     <content src="index.html"/>
-    <name>Window Seat</name>
+    <name>RADAR</name>
     <description>Split-flap departures and arrivals board for your Samsung Smart TV.</description>
     <author href="https://github.com/guconstantino/ambiframe" email="guconstantino@users.noreply.github.com">AmbiFrame Contributors</author>
     <icon src="assets/icon.png"/>

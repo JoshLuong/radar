@@ -1,6 +1,6 @@
 {
-  "name": "Window Seat",
-  "short_name": "Window Seat",
+  "name": "RADAR",
+  "short_name": "RADAR",
   "start_url": "/",
   "display": "fullscreen",
   "display_override": ["fullscreen", "standalone"],

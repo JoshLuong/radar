@@ -1108,13 +1108,8 @@
         if (p.iata !== window.FlightAPI.airport().iata) selectAirport(p);
         map.setView(p.lat, p.lon, map.homeZoom);
       },
-      trackPlane: function (found) { if (map && mapOn) map.track(found); },   // found: planeAt's result, tracked as the TRACK picker does
-      airportAt: function (x, y, r) {   // a tap on an airport switches the board and the map to it; -> the airport or null
-        var p = map && mapOn ? map.portAt(x, y, r) : null;
-        if (p && p.iata !== window.FlightAPI.airport().iata) { selectAirport(p); map.setView(p.lat, p.lon, map.homeZoom); }
-        return p;
-      },
-      planeAt: function (x, y, r) { return map && mapOn ? map.planeAt(x, y, r) : null; },
+      trackPlane: function (found) { if (map && mapOn) map.track(found); },   // found: a targets() plane, tracked as the TRACK picker does
+      targets: function () { return map && mapOn ? map.targets() : { planes: [], ports: [] }; },   // phone tap boxes
       zoom: function (dir) { if (map) map.zoomTo(Math.max(0, Math.min(map.zoomLevels - 1, map.zoom() + dir))); },
       kbdText: function (t) { if (!kbd) return; kbd.text = t.slice(0, kbd.opts.max); kbd.msg = ""; renderKbd(); },   // a native input drives the TRACK/HOME/AIRPORT keyboard
       kbdEnter: function () { if (!kbd) return; var q = kbd.text.trim(); if (q) kbd.opts.enter(q); },

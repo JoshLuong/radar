@@ -8,6 +8,6 @@ cp css/style.css web/mobile.css dist/web/css/
 cp js/*.js dist/web/js/
 cp web/config.js dist/web/js/config.js
 cp web/mobile.js dist/web/js/
-cp web/manifest.webmanifest web/icon-192.png web/icon-512.png dist/web/
+cp web/manifest.webmanifest web/icon-192.png web/icon-512.png web/apple-touch-icon.png web/favicon-32.png dist/web/
 node web/make-index.js > dist/web/index.html
 echo "Web build: dist/web ($(du -sh dist/web | cut -f1))"

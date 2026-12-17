@@ -42,12 +42,12 @@ body { overflow: visible; }   /* clip at the screen only: the drift moves body, 
   padding: 0 48px; height: 100%;
   transition: opacity 1.2s ease;   /* smooth fade for the periodic OLED wash */
 }
-/* Launch splash: the window icon and name, over everything until it fades. */
+/* Launch splash: the RADAR wordmark (R, lambdas, a mirrored R), over everything until it fades. */
 #splash { position: fixed; inset: 0; z-index: 10; background: #000; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 40px;
   color: var(--fg); transition: opacity 0.8s ease; }
 #splash.gone { opacity: 0; }
-#splash svg { width: 110px; height: 154px; }
-#splash .name { font-size: 64px; font-weight: 800; letter-spacing: 18px; padding-left: 18px; }   /* padding: the last letter's spacing, so it centres */
+#splash .name { font-size: 96px; font-weight: 800; letter-spacing: 28px; padding-left: 28px; }   /* padding: the last letter's spacing, so it centres */
+#splash .name span { display: inline-block; transform: scaleX(-1); }   /* the mirrored R */
 #mode-title {
   font-size: 44px; font-weight: 800; letter-spacing: 12px;
   color: var(--fg); margin-bottom: 34px; text-transform: uppercase;

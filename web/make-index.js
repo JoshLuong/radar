@@ -9,7 +9,8 @@ sub(/<meta name="viewport"[^>]*>/, [
   '  <meta name="mobile-web-app-capable" content="yes">',
   '  <meta name="apple-mobile-web-app-capable" content="yes">',
   '  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">',
-  '  <link rel="apple-touch-icon" href="icon-512.png">'].join("\n"));
+  '  <link rel="icon" type="image/png" href="favicon-32.png">',
+  '  <link rel="apple-touch-icon" href="apple-touch-icon.png">'].join("\n"));
 sub(/<link rel="stylesheet" href="css\/style\.css[^>]*>/, '$&\n  <link rel="stylesheet" href="css/mobile.css">');
 sub(/<script src="js\/board\.js"><\/script>/, '$&\n  <script src="js/mobile.js"></script>');
 process.stdout.write(s);

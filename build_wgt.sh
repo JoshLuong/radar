@@ -8,7 +8,7 @@ WGT_NAME="flightboard-v${VERSION}.wgt"
 mkdir -p "$OUTPUT_DIR"
 rm -f "${OUTPUT_DIR}/${WGT_NAME}"
 
-echo "Packaging Window Seat v${VERSION}..."
+echo "Packaging RADAR v${VERSION}..."
 # local_config.js is gitignored and holds secrets — never ship it in the .wgt.
 zip -r "${OUTPUT_DIR}/${WGT_NAME}" config.xml index.html css js assets \
   -x "*.DS_Store" -x "js/local_config.js" -x "js/local_config.sample.js" -x "js/api.test*"

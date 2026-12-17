@@ -1,4 +1,4 @@
-# Window Seat
+# RADAR
 
 A split-flap departures/arrivals board with a live flight map, built for a Samsung Tizen TV (1920×1080, OLED-safe). The same plain-JS UI also runs as a web app on Netlify.
 
