@@ -78,6 +78,7 @@ The account is small and every device draws on it, so on the web build `proxy.js
 - **Daily budget, per key:** at most 12 units a day per key are spent upstream, and none once that key's account balance (read from the response headers) is down to 10. A backup key (`ADB_KEY2`) takes over when the main one hits either limit. With no key left it serves the last copy (up to 48 hours old), else answers 429.
 - **Own pages only:** `/adb/*` rejects requests that don't come from the site itself. This is a speed bump; the daily budget is the real protection.
 - **Lazy:** a schedule is fetched when DEP/ARR is opened, not when you tap an airport on the map.
+- **Coverage check:** AeroDataBox lists, free, the airports it has schedules for. That list is kept a week (here and in the browser/TV), and a board for any other airport doesn't spend the 2 units; it runs on live aircraft alone.
 - **The TV uses it too:** `js/schedule.js` asks the web app's copy first (sending `x-radar: tv`, since the TV's origin isn't the site's), and calls AeroDataBox itself with `adbKey`, then `adbKey2`, only if the web app can't be reached. It counts those direct calls per key and moves to the backup when the main key's balance is low.
 - Test: `node proxy.test.mjs`.
 

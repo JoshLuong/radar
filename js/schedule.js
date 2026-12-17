@@ -138,7 +138,20 @@
   // -> Promise<{fetchedAt, offsetMin, dep: [row], arr: [row]} | null>. Fresh
   // cache: no call. Over budget, no key or a failed fetch: the stale cache
   // (or null, and the board runs on live data alone).
-  var inflight = {};
+  var inflight = {}, COV_MS = 7 * 86400000;
+  // Airports AeroDataBox keeps schedules for: a free call (kept a week here and by proxy.js). Unknown airport, or can't tell: true.
+  function covered(ap, st, nowUtc, keys, f) {
+    var key = keys.filter(Boolean)[0], rec = null;
+    if (!ap.icao || !key) return Promise.resolve(true);
+    try { rec = st && JSON.parse(st.getItem("adb:covered")); } catch (e) {}
+    if (rec && nowUtc - rec.at < COV_MS) return Promise.resolve(rec.items.indexOf(ap.icao) >= 0);
+    return adbGet("/health/services/feeds/FlightSchedules/airports", key, f).then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); }).then(function (j) {
+      var items = (j && j.items) || [];
+      if (!items.length) return true;
+      if (st) { try { st.setItem("adb:covered", JSON.stringify({ at: nowUtc, items: items })); } catch (e) {} }
+      return items.indexOf(ap.icao) >= 0;
+    }).catch(function () { return true; });
+  }
   function get(ap, deps) {
     deps = deps || {};
     var st = deps.storage !== undefined ? deps.storage : store();
@@ -146,14 +159,16 @@
     var keys = keysOf(deps), rec = st ? readRec(st, ap.iata) : null;
     if (rec && nowUtc - rec.fetchedAt < FRESH_MS) return Promise.resolve(rec);
     if (inflight[ap.iata]) return inflight[ap.iata];
-    var ki = pick(st, nowUtc, keys);
-    if (ki < 0) return Promise.resolve(standIn(rec, nowUtc));
+    var f = deps.fetch || fetch;
+    var p = covered(ap, st, nowUtc, keys, f).then(function (ok) {   // an airport with no schedule feed would cost 2 units for nothing
+    var ki = ok ? pick(st, nowUtc, keys) : -1;
+    if (ki < 0) return standIn(rec, nowUtc);
     var off = rec && rec.offsetMin != null ? rec.offsetMin : guessOffset(ap.lon), localNow = nowUtc + off * 60000;
-    var from = fmt(localNow - BACK_MS), to = fmt(localNow + AHEAD_MS), f = deps.fetch || fetch;
+    var from = fmt(localNow - BACK_MS), to = fmt(localNow + AHEAD_MS);
     var path = "/flights/airports/iata/" + ap.iata + "/" + from + "/" + to +   // no direction: both in one response
       "?withLeg=false&withCancelled=true&withCodeshared=true&withCargo=false&withPrivate=false&withLocation=false";
     var at = nowUtc;   // behind proxy.js: when the shared copy was fetched, possibly hours ago
-    var p = adbGet(path, keys[ki], f).then(function (r) {
+    return adbGet(path, keys[ki], f).then(function (r) {
       logLimits(r, st, ki); at = cachedAt(r, nowUtc);
       return r.ok ? r.json() : Promise.reject(r.status);
     }).then(function (res) {
@@ -161,6 +176,7 @@
       var out = { fetchedAt: at, offsetMin: o != null ? o : off, dep: rowsOf(dep, "dep"), arr: rowsOf(arr, "arr") };
       if (st) { try { st.setItem("sched:" + ap.iata, JSON.stringify(out)); } catch (e) {} }
       return out;
+    });
     }).catch(function (e) { console.warn("AeroDataBox " + ap.iata + " failed:", e); return standIn(rec, nowUtc); })
       .then(function (v) { delete inflight[ap.iata]; return v; });
     inflight[ap.iata] = p;
@@ -320,7 +336,15 @@
       assert.strictEqual(pick(fakeSt, NOW, ["a", "b"]), 1, "main key nearly out: the backup takes over");
       assert.strictEqual(pick(fakeSt, NOW, ["a", ""]), -1, "no backup: stop");
       mem["adb:limits"] = "";
+      var covCalls = 0, covFetch = function (u) { covCalls++; return Promise.resolve({ ok: true, json: function () { return Promise.resolve({ count: 1, items: ["CYVR"] }); }, headers: { forEach: function () {} } }); };
+      var YYJ = { iata: "YYJ", icao: "CYYJ", lon: -123.4 };
+      return get(YYJ, { storage: fakeSt, now: NOW, key: "k", fetch: covFetch }).then(function (x) {
+        assert.strictEqual(x, null, "no schedule feed there: no 2-unit call"); assert.strictEqual(covCalls, 1, "only the free coverage list was asked");
+        return get(YYJ, { storage: fakeSt, now: NOW + 3600000, key: "k", fetch: covFetch });
+      }).then(function () {
+        assert.strictEqual(covCalls, 1, "the list is kept for a week");
       return get(SEA, { storage: fakeSt, now: NOW + 3 * DAY_MS, key: "", fetch: okFetch });   // 3 days on, no fetch possible
+      });
     }).then(function (h) {
       assert.ok(h.historical);
       assert.strictEqual(h.dep[0].status, "SCHEDULED");

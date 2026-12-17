@@ -29,4 +29,7 @@ assert.strictEqual(calls, 6);
 const tv = await ask("/adb/flights/airports/iata/YVR/a/b", { "x-radar": "tv" });   // the TV: no referer, but CORS and the shared copy
 assert.strictEqual(tv.status, 200); assert.strictEqual(tv.headers.get("access-control-allow-origin"), "*");
 assert.strictEqual((await proxy.fetch(new Request("http://x/adb/flights/number/A", { method: "OPTIONS" }), { cache })).status, 204, "preflight");
+const cov = await ask("/adb/health/services/feeds/FlightSchedules/airports");   // free tier: allowed even with every key spent, and kept
+assert.strictEqual(cov.status, 200); const before = calls;
+assert.strictEqual((await ask("/adb/health/services/feeds/FlightSchedules/airports")).headers.get("x-adb-cache"), "hit"); assert.strictEqual(calls, before);
 console.log("proxy ok");
