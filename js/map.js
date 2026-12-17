@@ -1423,6 +1423,15 @@
       },
       // Phone gestures: drag the map by (dx, dy) px (stops tracking); the plane within r px of (x, y) as {hex, cs, query}, or null.
       panBy: function (dx, dy) { if (pan) return; var ll = unproject(W / 2 - dx, H / 2 - dy); trackStop(); view(ll[0], ll[1], ZOOM); },
+      portAt: function (x, y, r) {   // the airport (a "jump to" one at this zoom) within r px of (x, y), or null
+        var best = null, bd = r * r;
+        ports().forEach(function (p) {
+          if (!eligible(p, ZOOM)) return;
+          var xy = project(p.lat, p.lon), d = (xy[0] - x) * (xy[0] - x) + (xy[1] - y) * (xy[1] - y);
+          if (d <= bd) { bd = d; best = p; }
+        });
+        return best;
+      },
       planeAt: function (x, y, r) {
         var best = null, bd = r * r;
         pickable(Date.now()).forEach(function (p) { var d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y); if (d <= bd) { bd = d; best = p; } });

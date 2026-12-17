@@ -3,9 +3,12 @@
 html.mobile { --sat: calc(env(safe-area-inset-top, 0px) / var(--z, 1)); --sab: calc(env(safe-area-inset-bottom, 0px) / var(--z, 1)); overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
 
 /* The board keeps its width and the stage scrolls sideways (not the page: the fixed panels are anchored to body). */
-html.mobile .stage { align-items: flex-start; padding: 0 24px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+html.mobile .stage { align-items: flex-start; justify-content: flex-start; padding: var(--sat) 24px calc(96px + var(--sab)); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 html.mobile .stage::-webkit-scrollbar { display: none; }
-html.mobile .frame { width: max-content; }
+/* The board is centred below an 88px title band; the title sits midway between the top and the board. */
+html.mobile .frame { display: grid; grid-template-rows: 1fr auto 1fr; align-items: start; width: max-content; height: 100%; padding-top: 88px; }
+html.mobile #mode-title { align-self: center; margin: 0; transform: translateY(-44px); }
+html.mobile .board { grid-row: 2; }
 html.mobile.map-on .stage { overflow-x: hidden; }   /* the map fills the window */
 
 /* The TV's remote UI gives way to the phone's. */

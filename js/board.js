@@ -1101,6 +1101,11 @@
       tracking: function () { return map ? map.tracking() : null; },
       stopTrack: function () { if (map && map.tracking()) map.trackStop(); },
       pan: function (dx, dy) { if (map && mapOn) map.panBy(dx, dy); },
+      airportAt: function (x, y, r) {   // a tap on an airport switches the board and the map to it; -> the airport or null
+        var p = map && mapOn ? map.portAt(x, y, r) : null;
+        if (p && p.iata !== window.FlightAPI.airport().iata) { selectAirport(p); map.setView(p.lat, p.lon, map.homeZoom); }
+        return p;
+      },
       planeAt: function (x, y, r) { return map && mapOn ? map.planeAt(x, y, r) : null; },
       zoom: function (dir) { if (map) map.zoomTo(Math.max(0, Math.min(map.zoomLevels - 1, map.zoom() + dir))); },
       kbdText: function (t) { if (!kbd) return; kbd.text = t.slice(0, kbd.opts.max); kbd.msg = ""; renderKbd(); },   // a native input drives the TRACK/HOME/AIRPORT keyboard

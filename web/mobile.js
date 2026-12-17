@@ -184,6 +184,10 @@
     if (hit) {
       lastTap = null; setQuick(false); msg.textContent = "";
       ui().track(hit.query, function (m) { msg.textContent = m; sync(); });
+    } else if ((hit = ui().airportAt(mx, my, 44))) {
+      lastTap = null; setQuick(false);
+      msg.textContent = hit.iata + " " + String(hit.city || "").toUpperCase();
+      setTimeout(function () { msg.textContent = ""; }, 3000);
     } else if (lastTap && now - lastTap.t < 350 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 40) {
       lastTap = null; ui().pan(g.w / 2 - mx, g.h / 2 - my); ui().zoom(-1);
     } else lastTap = { t: now, x: p.x, y: p.y };
