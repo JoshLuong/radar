@@ -1046,7 +1046,10 @@
         return false;
       }
       if (code === 13) { if (menuOpen) { var list = shown(), m = list[focusIdx(list)]; if (!isOff(m)) m.act(); } if (!kbd && !settings) showMenu(true); return true; }   // the keyboard / SETTINGS replace the menu
-      if (!menuOpen) return false;
+      if (!menuOpen) {
+        if (mapOn && (code === 37 || code === 39)) { showMenu(true); return true; }   // on the map, left/right bring up the menu (up/down leave the map)
+        return false;
+      }
       if (code === 37 || code === 39) {
         var l = shown(), step = code === 37 ? -1 : 1;
         focus = l[(focusIdx(l) + step + l.length) % l.length];
