@@ -39,7 +39,10 @@ dev-proxy.js          local CORS proxy for browser testing (:3002)
 proxy.js              the same proxy for the web build (shared by the Netlify function)
 netlify/functions/api.js   Netlify function wrapping proxy.js
 netlify.toml          Netlify build settings
-web/config.js         web build config (no secrets)
+web/config.js         web build config (no secrets) and window/phone sizing
+web/mobile.js, .css   phone UI (web only, not in the TV package)
+web/make-index.js     turns index.html into the web page (viewport, manifest, phone files)
+web/manifest.webmanifest, icon-*.png   install-as-app files
 build_wgt.sh          TV package
 build_web.sh          web bundle
 ```
@@ -103,6 +106,7 @@ for f in api schedule map errors board alerts; do node js/$f.js; done
 - **Deploys:** every push to `main` of `JoshLuong/radar` builds with `./build_web.sh` and publishes `dist/web`.
 - **`build_web.sh`** copies the same `index.html`, `css`, `assets` and `js`, swapping in `web/config.js` as `js/config.js`.
 - **`web/config.js`** has no secrets. It sets `apiBase: ""` (same origin), `yvrApi: false` (YVR's schedule comes from AeroDataBox because yvr.ca blocks cloud servers), and scales the 1080-tall layout to the window width.
+- **Phone layer** (`web/mobile.js`, `web/mobile.css`, active only under `html.mobile`, set by `web/config.js` on a touch screen narrower than 600 px or with `?mobile`): opens on the map; search pill (native keyboard) to track a flight, gear for settings, zoom buttons, a `⋮` button that expands the quick menu, and MAP / DEPARTURES / ARRIVALS tabs. Settings are a full page; HOME and AIRPORT text entry uses the native keyboard. It drives the board only through `window.FlightUI` (`js/board.js`), whose hooks are additions the TV never calls. The boards keep their 1920 px width and scroll sideways. "Add to Home Screen" installs it full screen; it keeps the screen awake.
 - **Backend:** `netlify/functions/api.js` serves `proxy.js` on `/adsb/*`, `/pelyr/*`, `/adb/*`, `/awc/*`, `/opensky/*`. It adds the keys server-side, so they never reach the browser.
 - **Environment variables** (Project configuration → Environment variables, marked secret): `ADB_KEY`, `PELYR_KEY`. A change needs a new deploy to take effect.
 - **Logs:** Netlify → Functions → `api` shows each call. Nothing runs unless a page requests it; there are no scheduled jobs.

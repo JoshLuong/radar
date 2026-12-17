@@ -1075,6 +1075,39 @@
       restartCycle();
     });
 
+    // Hooks for the web build's phone layer (web/mobile.js); nothing here runs on the TV.
+    window.FlightUI = {
+      toggleSettings: function () { if (kbd) return; if (settings) closeSettings(); else openSettings(); },
+      view: function () { return mapOn ? "map" : mode === 1 ? "arr" : "dep"; },
+      show: function (v) {   // "map" | "dep" | "arr"
+        if (v === "map") { if (!mapOn) setMap(true); restartCycle(); return; }
+        var step = (v === "arr" ? 1 : 0) - mode;   // refresh() moves relative to the board shown (-1 before the first)
+        if (mapOn) { showMenu(false); mapOn = false; map.hide(); wrap.style.visibility = ""; titleEl.style.visibility = ""; if (window.FlapSound) window.FlapSound.crackle(false); }
+        refresh(step); restartCycle();
+      },
+      menu: function () {   // the quick menu without TRACK, ZOOM and PAN, which the phone has its own controls for
+        var NAMES = { 3: "RADIO", 4: "WEATHER", 5: "FLY HOME", 6: "ALERTS", 7: "SETTINGS" };
+        return shown().filter(function (m) { return MENU.indexOf(m) > 2; })
+          .map(function (m) { return { name: NAMES[MENU.indexOf(m)], icon: m.icon(), label: m.label(), off: isOff(m), act: m.act }; });
+      },
+      track: function (q, done) {   // done(message): "" when tracking
+        var seen = map && map.onMap(q);
+        (seen ? Promise.resolve(seen) : window.FlightAPI.findFlight(q)).then(function (found) {
+          if (!found || found.error !== undefined) { done(!found ? "NOT FOUND" : found.error === 429 ? "LIMIT REACHED, TRY AGAIN SOON" : "SEARCH FAILED"); return; }
+          if (!mapOn) { setMap(true); restartCycle(); }
+          map.track(found); done("");
+        });
+      },
+      tracking: function () { return map ? map.tracking() : null; },
+      stopTrack: function () { if (map && map.tracking()) map.trackStop(); },
+      zoom: function (dir) { if (map) map.zoomTo(Math.max(0, Math.min(map.zoomLevels - 1, map.zoom() + dir))); },
+      kbdText: function (t) { if (!kbd) return; kbd.text = t.slice(0, kbd.opts.max); kbd.msg = ""; renderKbd(); },   // a native input drives the TRACK/HOME/AIRPORT keyboard
+      kbdEnter: function () { if (!kbd) return; var q = kbd.text.trim(); if (q) kbd.opts.enter(q); },
+      kbdMax: function () { return kbd ? kbd.opts.max : 0; },
+      kbdBack: function () { if (kbd) kbdBack(); }
+    };
+    window.dispatchEvent(new Event("flightui"));
+
     // OLED care 1: every 15 min black out everything for 3s (all pixels off),
     // then repaint from blank so every tile flips in fresh.
     var stage = document.querySelector(".stage"), clockEl = document.getElementById("clock"), clockLocal = document.getElementById("clock-local");

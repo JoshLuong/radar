@@ -1,0 +1,15 @@
+// build_web.sh: the TV's index.html as the web page: a device-width viewport (the TV's is 1920x1080), the
+// install tags, and the phone css/js. Usage: node web/make-index.js > dist/web/index.html
+var s = require("fs").readFileSync("index.html", "utf8");
+function sub(re, to) { if (!re.test(s)) throw new Error("index.html: no match for " + re); s = s.replace(re, function (m) { return to.replace("$&", m); }); }   // $&: the match
+sub(/<meta name="viewport"[^>]*>/, [
+  '<meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, viewport-fit=cover">',
+  '  <link rel="manifest" href="manifest.webmanifest">',
+  '  <meta name="theme-color" content="#000000">',
+  '  <meta name="mobile-web-app-capable" content="yes">',
+  '  <meta name="apple-mobile-web-app-capable" content="yes">',
+  '  <meta name="apple-mobile-web-app-status-bar-style" content="black">',
+  '  <link rel="apple-touch-icon" href="icon-512.png">'].join("\n"));
+sub(/<link rel="stylesheet" href="css\/style\.css[^>]*>/, '$&\n  <link rel="stylesheet" href="css/mobile.css">');
+sub(/<script src="js\/board\.js"><\/script>/, '$&\n  <script src="js/mobile.js"></script>');
+process.stdout.write(s);

@@ -12,7 +12,7 @@
 html.fade #clock, html.fade #clock-local, html.fade .stage { transition: opacity 1.2s ease, filter 20s linear; }
 html.fade #atc-badge, html.fade #wx-legend, html.fade #wx-metar, html.fade #map-menu, html.fade #zoom-pick, html.fade #track-panel, html.fade #track-kbd, html.fade #settings, html.fade #alert { transition: filter 20s linear; }
 html, body {
-  width: var(--screen-w, 1920px); height: 1080px;   /* --screen-w: web/config.js */
+  width: var(--screen-w, 1920px); height: var(--screen-h, 1080px);   /* --screen-*: web/config.js */
   background: #000; color: var(--fg);   /* below peak yellow to ease OLED load */
   font-family: "Helvetica Neue", Arial, sans-serif; overflow: hidden;
 }
@@ -54,7 +54,7 @@ body { overflow: visible; }   /* clip at the screen only: the drift moves body, 
 }
 .frame { display: flex; flex-direction: column; align-items: flex-start; position: relative; z-index: 1; }   /* centred block, title on the board's left edge */
 /* Full-screen map page; inside .stage so the OLED blackout fades it too. */
-.map { display: none; position: fixed; left: -16px; top: -8px; width: calc(var(--screen-w, 1920px) + 32px); height: 1096px; z-index: 0; }   /* map.js BLEED_X/Y */
+.map { display: none; position: fixed; left: -16px; top: -8px; width: calc(var(--screen-w, 1920px) + 32px); height: calc(var(--screen-h, 1080px) + 16px); z-index: 0; }   /* map.js BLEED_X/Y */
 .board { display: flex; flex-direction: column; gap: 8px; }
 
 .row { display: flex; gap: 16px; }
