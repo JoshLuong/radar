@@ -24,6 +24,7 @@ window.FLIGHT_CONFIG = {
   if (mobile) {
     cfg.screenH = Math.ceil(innerHeight / phoneZoom());
     root.classList.add("mobile");
+    cfg.cityTiles = 12;    // board.js: the CITY column, 16 tiles on the TV
     cfg.touchMap = true;   // map.js: bigger, named airport dots to tap
     set("--screen-w", w + "px"); set("--screen-h", cfg.screenH + "px");
     set("--kbd-fit", Math.min(1, (w - 16) / 830));

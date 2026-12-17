@@ -12,6 +12,7 @@
     { key: "city",     label: "CITY",   w: 16 },
     { key: "status",   label: "STATUS", w: 15 }   // longest: "DESCEND 38000FT"
   ];
+  if (typeof window !== "undefined" && window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.cityTiles) COLS[2].w = window.FLIGHT_CONFIG.cityTiles;   // web phones: a narrower board
   var ALPHABET = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-./:";
   var L = ALPHABET.length;
 
