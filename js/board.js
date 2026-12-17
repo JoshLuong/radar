@@ -472,38 +472,43 @@
     tickClock(); applyTheme();
     setInterval(function () { tickClock(); applyTheme(); }, 15000);
 
-    var last = null;
+    var last = null, page = [0, 0];   // page: a busy airport's time slot up, per DEP / ARR
+    function visible(b, i) { var ps = i === 0 ? b.depPages : b.arrPages; return ps ? ps[Math.min(page[i], ps.length - 1)] : i === 0 ? b.departures : b.arrivals; }
     function render(idx) {
       mode = idx;
+      last.departures = visible(last, 0); last.arrivals = visible(last, 1);
       titleEl.textContent = MODES[mode] + (window.FlightAPI.isHome() ? "" : " \u00b7 " + window.FlightAPI.airport().iata);
       flip(mode === 0 ? last.departures : last.arrivals);
     }
     var loading = false;
-    function refresh(step) {   // move `step` boards along DEP/ARR (default: next; 0 = same)
+    function refresh(step, nextPage) {   // move `step` boards along DEP/ARR (default: next; 0 = same, or the next time slot)
       if (document.hidden || loading || mapOn) return;   // backgrounded, fetch in flight, or map up
       var next = (mode + (step == null ? 1 : step) + MODES.length) % MODES.length;
+      if (step !== 0) page[next] = 0;
       loading = true;
-      window.FlightAPI.getBoard().then(function (b) { last = b; render(next); })
+      window.FlightAPI.getBoard().then(function (b) { last = b; if (nextPage) page[next]++; render(next); })
         .catch(function (e) { console.warn("board refresh failed:", e); })
         .then(function () { loading = false; });
     }
     refresh();
     // Auto-advance every 60s. A board stays up (refreshed in place) while a plane on it is
     // moving: departures on the ground or below 1000ft, arrivals landing or rolling out. At most
-    // HOLD_MAX_MS (3 minutes) per board, so a busy runway can't pin it.
-    var CYCLE_MS = cfg.refreshMs || 60000, HOLD_FT = 1000, HOLD_MAX_MS = 3 * 60000, heldSince = 0;
+    // HOLD_MAX_MS (3 minutes) per board, so a busy runway can't pin it. A very busy airport pages through
+    // its time slots (api.js pagesOf), PAGE_MS each, then moves to the other board.
+    var CYCLE_MS = cfg.refreshMs || 60000, HOLD_FT = 1000, HOLD_MAX_MS = 3 * 60000, PAGE_MS = 60000, shownAt = Date.now();
     var nextAt = 0;
-    function restartCycle() { nextAt = Date.now() + CYCLE_MS; }
+    function restartCycle(held) { nextAt = Date.now() + CYCLE_MS; if (!held) shownAt = Date.now(); }   // shownAt: when this board came up (any key or flip)
     restartCycle();
     setInterval(function () {
       if (document.hidden || mapOn || loading || Date.now() < nextAt) return;
       var now = Date.now(), rows = last && mode >= 0 ? (mode === 0 ? last.departures : last.arrivals) : [];
+      var pages = last && mode >= 0 ? (mode === 0 ? last.depPages : last.arrPages) : null;
+      if (pages && pages.length > 1 && now - shownAt < PAGE_MS) return;   // a busy airport's time slots each get longer
       var moving = mode === 0 ? function (r) { return !!r._roll || estAlt(r._climb, now) < HOLD_FT; } : function (r) { return estAlt(r._climb, now) < HOLD_FT || rolling(r); };
-      if (rows.some(moving)) {
-        if (!heldSince) heldSince = now;
-        if (now - heldSince < HOLD_MAX_MS) { refresh(0); restartCycle(); return; }
-      }
-      heldSince = 0; refresh(1); restartCycle();
+      // a busy (paged) board never holds
+      if (!(pages && pages.length > 1) && rows.some(moving) && now - shownAt < HOLD_MAX_MS) { refresh(0); restartCycle(true); return; }
+      if (pages && page[mode] < pages.length - 1) { refresh(0, true); restartCycle(); return; }   // the next time slot
+      refresh(1); restartCycle();
     }, 1000);
 
     // Touchdown/takeoff detail: a plane under 500ft (landing, or climbing out)

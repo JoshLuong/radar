@@ -15,6 +15,18 @@ A split-flap departures/arrivals board with a live flight map, built for a Samsu
 - **Radio:** LiveATC tower audio that follows the airport or tracked plane.
 - **OLED care:** slow screen drift, periodic blackout, dimmed static text, auto brightness from the sky.
 
+## How the boards choose rows
+
+Upcoming flights come first; the board is for what's next, not what's gone.
+
+- **Priority:** delayed flights, then upcoming ones, then one DEPARTED/ARRIVED row for context. A quiet airport fills spare rows with the most recent gone ones.
+- **Delayed:** a flight 15 or more minutes past its time that hasn't left or landed shows as DELAYED (the most recent ones that fit). Under 15 minutes it is treated as just gone. A schedule can be hours old, so a flight the app didn't see leave can look delayed until live ADS-B marks it DEPARTED (a board that has run a while is more accurate than a fresh load).
+- **Checked on ADS-B:** every flight past its time is looked up by callsign in one batched adsb.fi request per refresh. Airborne means DEPARTED, so a stale schedule doesn't leave long-gone flights as delayed; an arrival on the ground is ARRIVED; a departure parked on the ground is confirmed delayed and listed first. Not found proves nothing (transponder off at the gate, or another operator's callsign, like AC8466 flown as JZA8466), so those stay as DELAYED candidates.
+- **Live first:** planes seen on ADS-B (taking off, landing, rolling) always get a row, with the real phase, altitude and times. Landed rows: the 2 latest.
+- **Busy airports:** more than 12 flights within 10 minutes of now, or more delayed flights than a page has room for, splits a board into up to 3 pages of 10. A quiet-of-delays board starts 10 minutes back; otherwise page 1 holds the delayed flights (one page at most) and the rest are upcoming. No page indicator; the rows just flip.
+- **Timing:** a board shows 60 seconds (each page too, when paged), then flips to the next page, then to DEPARTURES or ARRIVALS. On a quiet board, a plane moving on it (departing on the ground or under 1000 ft; arriving, landing or rolling out) holds it, up to 3 minutes, then it flips anyway. A busy (paged) board never holds. Any key resets the timer.
+- **Limits:** the numbers are constants in `js/api.js` (`BUSY_ROWS`, `DELAYED_MS`, `PAGE_BACK_MS`, `MAX_PAGES`) and `js/board.js` (`CYCLE_MS`, `PAGE_MS`, `HOLD_MAX_MS`).
+
 ## Layout
 
 ```
