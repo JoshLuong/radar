@@ -539,7 +539,10 @@
     // Live flights always get a row; YVR filler takes what's left, nearest to
     // now first. Then one chronological order for the whole column.
     var byTime = function (a, b) { return a._ms - b._ms; };
-    var keep = live.sort(byTime).slice(0, n);
+    var gone = 0;   // landed rows: only the 2 latest, the rest of the board is for what's coming
+    live.sort(byTime);
+    for (var i = live.length - 1; i >= 0; i--) if (/^ARRIVED/.test(live[i].status) && ++gone > 2) live.splice(i, 1);
+    var keep = live.slice(0, n);
     filler.sort(function (a, b) { return Math.abs(a._ms - nowMs) - Math.abs(b._ms - nowMs); });
     return keep.concat(filler.slice(0, n - keep.length)).sort(byTime);
   }
@@ -547,7 +550,7 @@
   // Keep the YVR filler relevant to "now": a few recently-past rows for
   // context, then upcoming — not the first N of the whole day.
   function windowNow(rows, n, nowMs) {
-    var past = n >= 10 ? 3 : 2;
+    var past = n >= 10 ? 1 : 2;   // the board is for what's next: one gone row for context
     rows = rows.slice().sort(function (a, b) { return a._sched < b._sched ? -1 : a._sched > b._sched ? 1 : 0; });   // by shown time: a delay moves a flight later
     var firstUpcoming = rows.findIndex(function (r) {
       return r._sched && naiveMs(r._sched) >= nowMs;

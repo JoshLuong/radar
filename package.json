@@ -1,6 +1,6 @@
 {
   "name": "flightboard",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "description": "FlightBoard - Split-flap departures/arrivals board for Samsung Smart TV",
   "main": "index.html",
   "scripts": {

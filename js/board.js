@@ -488,19 +488,22 @@
         .then(function () { loading = false; });
     }
     refresh();
-    // Auto-advance every 60s. Departures stay up (refreshed in place) while a
-    // plane on it is departing: on the ground or below 1000ft. Arrivals: a plane
-    // below 1000ft holds it 30s more, once, so a busy approach can't pin it.
-    var CYCLE_MS = cfg.refreshMs || 60000, HOLD_FT = 1000, EXTEND_MS = 30000;
-    var nextAt = 0, extended = false;
-    function restartCycle() { nextAt = Date.now() + CYCLE_MS; extended = false; }
+    // Auto-advance every 60s. A board stays up (refreshed in place) while a plane on it is
+    // moving: departures on the ground or below 1000ft, arrivals landing or rolling out. At most
+    // HOLD_MAX_MS (3 minutes) per board, so a busy runway can't pin it.
+    var CYCLE_MS = cfg.refreshMs || 60000, HOLD_FT = 1000, HOLD_MAX_MS = 3 * 60000, heldSince = 0;
+    var nextAt = 0;
+    function restartCycle() { nextAt = Date.now() + CYCLE_MS; }
     restartCycle();
     setInterval(function () {
       if (document.hidden || mapOn || loading || Date.now() < nextAt) return;
       var now = Date.now(), rows = last && mode >= 0 ? (mode === 0 ? last.departures : last.arrivals) : [];
-      if (mode === 0 && rows.some(function (r) { return !!r._roll || estAlt(r._climb, now) < HOLD_FT; })) { refresh(0); restartCycle(); return; }
-      if (!extended && rows.some(function (r) { return estAlt(r._climb, now) < HOLD_FT || rolling(r); })) { extended = true; nextAt = now + EXTEND_MS; return; }
-      refresh(1); restartCycle();
+      var moving = mode === 0 ? function (r) { return !!r._roll || estAlt(r._climb, now) < HOLD_FT; } : function (r) { return estAlt(r._climb, now) < HOLD_FT || rolling(r); };
+      if (rows.some(moving)) {
+        if (!heldSince) heldSince = now;
+        if (now - heldSince < HOLD_MAX_MS) { refresh(0); restartCycle(); return; }
+      }
+      heldSince = 0; refresh(1); restartCycle();
     }, 1000);
 
     // Touchdown/takeoff detail: a plane under 500ft (landing, or climbing out)
