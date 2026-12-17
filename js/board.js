@@ -420,6 +420,7 @@
     var LEVELS = [0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8], manual = null, ECO = 0.7, eco = false;   // ENERGY SAVING: whatever the level, 70% of it
     try { eco = window.localStorage.getItem("eco") === "1"; } catch (e) {}
     try { var lv0 = Number(window.localStorage.getItem("brightness")); if (LEVELS.indexOf(lv0) >= 0) manual = lv0; } catch (e) {}
+    var FIXED_LIGHT = !!(window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.fixedLight);
     var theme = null, fading = false;
     function applyTheme(now) {   // now: a slider step, no slow fade
       var name = (manual != null ? "manual" + manual : themeAt(window.FlightAPI.roomNowMs(), sky)) + (eco ? " eco" : "");   // the room's daylight, wherever the board is
@@ -427,6 +428,7 @@
       theme = name;
       var t = manual != null ? { k: manual, lift: manual } : THEMES[name.split(" ")[0]], html = document.documentElement;
       if (eco) t = { k: t.k * ECO, lift: t.lift * ECO };
+      if (FIXED_LIGHT) t = { k: 1, lift: 1 };   // web: no OLED to protect, so no dimming
       if (now) html.classList.remove("fade");
       html.style.setProperty("--k", t.k);
       if (map) map.setLight(t.lift, fading && !now ? FADE_MS : 0);
@@ -845,10 +847,10 @@
     function mainScreen() {
       return screen("SETTINGS", function () {
         var hp = homePort(), h = homeNow();
-        return [brightnessRow(), { name: "ALERTS", val: allLabel(alertToggles()), more: true, act: function () { pushScreen(alertsScreen()); } },
+        return (FIXED_LIGHT ? [] : [brightnessRow()]).concat([{ name: "ALERTS", val: allLabel(alertToggles()), more: true, act: function () { pushScreen(alertsScreen()); } },
                 { name: "WEATHER", val: wxLabel(), more: true, act: function () { pushScreen(weatherScreen()); } },
                 { name: "HOME", val: (h && h.label) || "NOT SET", act: askHome },
-                { name: "AIRPORT", val: hp ? hp.iata + "  " + hp.city.toUpperCase() : "", act: askAirport }];
+                { name: "AIRPORT", val: hp ? hp.iata + "  " + hp.city.toUpperCase() : "", act: askAirport }]);
       });
     }
     function allRow(ts) { return { name: "ALL", val: allLabel(ts()), act: function () { setAll(ts()); renderSettings(); } }; }
