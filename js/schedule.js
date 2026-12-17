@@ -138,20 +138,27 @@
   // -> Promise<{fetchedAt, offsetMin, dep: [row], arr: [row]} | null>. Fresh
   // cache: no call. Over budget, no key or a failed fetch: the stale cache
   // (or null, and the board runs on live data alone).
-  var inflight = {}, COV_MS = 7 * 86400000;
-  // Airports AeroDataBox keeps schedules for: a free call (kept a week here and by proxy.js). Unknown airport, or can't tell: true.
-  function covered(ap, st, nowUtc, keys, f) {
+  var inflight = {}, COV_MS = 7 * 86400000, covSet = null;
+  // The airports AeroDataBox keeps schedules for, {ICAO: 1} (a free call, kept a week here and by proxy.js); null until known.
+  function coverage(st, nowUtc, keys, f) {
     var key = keys.filter(Boolean)[0], rec = null;
-    if (!ap.icao || !key) return Promise.resolve(true);
+    var setOf = function (items) { var o = {}; items.forEach(function (c) { o[c] = 1; }); return o; };
+    if (!key) return Promise.resolve(covSet);
     try { rec = st && JSON.parse(st.getItem("adb:covered")); } catch (e) {}
-    if (rec && nowUtc - rec.at < COV_MS) return Promise.resolve(rec.items.indexOf(ap.icao) >= 0);
+    if (rec && nowUtc - rec.at < COV_MS) return Promise.resolve(covSet = covSet || setOf(rec.items));
     return adbGet("/health/services/feeds/FlightSchedules/airports", key, f).then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); }).then(function (j) {
       var items = (j && j.items) || [];
-      if (!items.length) return true;
+      if (!items.length) return covSet;
       if (st) { try { st.setItem("adb:covered", JSON.stringify({ at: nowUtc, items: items })); } catch (e) {} }
-      return items.indexOf(ap.icao) >= 0;
-    }).catch(function () { return true; });
+      return (covSet = setOf(items));
+    }).catch(function () { return covSet; });
   }
+  // Unknown airport, or can't tell yet: true.
+  function covered(ap, st, nowUtc, keys, f) {
+    if (!ap.icao) return Promise.resolve(true);
+    return coverage(st, nowUtc, keys, f).then(function (set) { return !set || !!set[ap.icao]; });
+  }
+  function hasSchedule(icao) { return !icao || !covSet || !!covSet[icao]; }   // the map and the airport search offer only these
   function get(ap, deps) {
     deps = deps || {};
     var st = deps.storage !== undefined ? deps.storage : store();
@@ -267,7 +274,8 @@
     return { calls: st ? Number(st.getItem(k)) || 0 : 0, cap: CAP, limits: st ? st.getItem("adb:limits") : null };
   }
 
-  if (typeof window !== "undefined") window.FlightSchedule = { get: get, usage: usage, flightLegs: flightLegs };
+  if (typeof window !== "undefined") window.FlightSchedule = { get: get, usage: usage, flightLegs: flightLegs, hasSchedule: hasSchedule };
+  if (typeof window !== "undefined") setTimeout(function () { coverage(store(), Date.now(), keysOf({}), function (u, o) { return fetch(u, o); }); }, 0);   // so the map is filtered from the first draw
 
   // Node self-check: `node js/schedule.js`
   if (typeof module !== "undefined" && require.main === module) {
@@ -343,6 +351,7 @@
         return get(YYJ, { storage: fakeSt, now: NOW + 3600000, key: "k", fetch: covFetch });
       }).then(function () {
         assert.strictEqual(covCalls, 1, "the list is kept for a week");
+        assert.ok(hasSchedule("CYVR") && !hasSchedule("CYYJ") && hasSchedule(""), "the map and search keep only covered airports");
       return get(SEA, { storage: fakeSt, now: NOW + 3 * DAY_MS, key: "", fetch: okFetch });   // 3 days on, no fetch possible
       });
     }).then(function (h) {

@@ -205,7 +205,8 @@
     return fieldList;
   }
   function guessFields() { return mainFields || (mainFields = fields().filter(function (p) { return !p.small; })); }   // landing/divert guesses: no strips
-  function eligible(p, zoom) { return zoom >= 3 ? p.hub : true; }   // zoomed far out: major hubs only
+  // Zoomed far out: major hubs only. And only airports AeroDataBox has schedules for (js/schedule.js): the others have no board to show.
+  function eligible(p, zoom) { var S = typeof window !== "undefined" && window.FlightSchedule; return (zoom >= 3 ? p.hub : true) && (!S || S.hasSchedule(p.icao)); }
   // Great-circle bearing (deg) and distance (nm) from a to b.
   function bearingDist(a, b) {
     var r = Math.PI / 180, f1 = a.lat * r, f2 = b.lat * r, dl = (b.lon - a.lon) * r;

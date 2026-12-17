@@ -351,6 +351,7 @@
 
   // SETTINGS > AIRPORT: airports matching typed text, best first: code, then city
   // starting with it, then city containing it. ports: FlightPorts() objects.
+  function withSchedule(ports) { var S = window.FlightSchedule; return S ? ports.filter(function (p) { return S.hasSchedule(p.icao); }) : ports; }   // no schedule feed, no board to open
   function findPorts(q, ports, max) {
     q = (q || "").trim().toUpperCase();
     if (!q) return [];
@@ -630,7 +631,7 @@
       { act: function () { if (map) zoomPick = { at: map.zoom() }; },   // opens the 1-5 row above, on the current level
         icon: function () { return svg(ZOOM_ICON); },
         label: function () { return map ? (map.zoom() + 1) + "/" + map.zoomLevels : ""; } },
-      { act: function () { if (map && !map.isPanning()) map.panStart(window.FlightAPI.airport()); },
+      { act: function () { if (map && !map.isPanning()) openKbd(airportKbd()); },   // type an airport, or (the default) pick one on the map
         icon: function () { return svg(CROSSHAIR); },
         label: function () { var p = map && map.isPanning() ? map.panPort() : window.FlightAPI.airport(); return p ? p.iata : ""; } },
       { act: function () { if (window.FlightATC) window.FlightATC.toggle(true); },
@@ -760,8 +761,10 @@
       opts = opts || { prompt: "FLIGHT OR CALLSIGN", max: 8, track: true, enter: trackEnter, back: function () { showMenu(true); } };
       showMenu(false);
       var last = opts.track ? lastTrack() : null, er = KBD_LETTERS.length - 1;
-      kbd = { text: "", row: opts.track ? KBD_LETTERS.length : 1, col: 0, msg: "", opts: opts, rows: KBD_LETTERS.concat([[opts.track ? "PICK ON MAP" : "SPACE"]]), last: last };   // last: its own full-width row; TRACK opens on it
-      if (last) { kbd.row = er; kbd.col = KBD_LETTERS[er].indexOf("ENTER"); }   // one OK tracks it again
+      var pick = opts.track || opts.airport, letters = opts.airport ? KBD_LETTERS.slice(1) : KBD_LETTERS;   // both can pick on the map instead of typing; airport codes are letters only
+      kbd = { text: "", row: pick ? letters.length : 1, col: 0, msg: "", opts: opts, rows: letters.concat([[pick ? "PICK ON MAP" : "SPACE"]]), last: last };   // last: its own full-width row; TRACK opens on it
+      if (last) { kbd.row = er; kbd.col = KBD_LETTERS[er].indexOf("ENTER"); }
+      kbd.x = (kbd.col + 0.5) / kbd.rows[kbd.row].length;   // one OK tracks it again
       renderKbd();
     }
     function closeKbd() {
@@ -805,10 +808,11 @@
     }
     function kbdKey(code) {
       var rows = kbd.rows, row = rows[kbd.row];
-      if (code === 37 || code === 39) kbd.col = (kbd.col + (code === 37 ? -1 : 1) + row.length) % row.length;
-      else if (code === 38 || code === 40) {
+      if (code === 37 || code === 39) { kbd.col = (kbd.col + (code === 37 ? -1 : 1) + row.length) % row.length; kbd.x = (kbd.col + 0.5) / row.length; }
+      else if (code === 38 || code === 40) {   // up/down keep the horizontal position (as Apple TV and Roku do); from a full-width key, the middle
         kbd.row = (kbd.row + (code === 38 ? -1 : 1) + rows.length) % rows.length;
-        kbd.col = Math.min(kbd.col, rows[kbd.row].length - 1);
+        var n = rows[kbd.row].length;
+        kbd.col = Math.max(0, Math.min(n - 1, Math.floor((kbd.x == null ? 0.5 : kbd.x) * n)));
       } else if (code === 13) {
         var k = row[kbd.col];
         if (k === "ENTER" && !kbd.text && kbd.last) {   // the dim last flight: straight to it, no search
@@ -817,6 +821,7 @@
           map.track({ hex: l.hex, cs: l.cs, query: l.query }); showMenu(true); return;
         }
         if (k === "ENTER") { var q = kbd.text.trim(); if (q) kbd.opts.enter(q); return; }
+        if (k === "PICK ON MAP" && kbd.opts.airport) { closeKbd(); map.panStart(window.FlightAPI.airport()); showMenu(true); return; }   // the airport picker: arrows jump between airports
         if (k === "PICK ON MAP") {   // pick a plane on the map instead of typing
           if (map && map.pickStart()) { closeKbd(); pickTimer = setTimeout(function () { map.pickCancel(); showMenu(true); }, KBD_IDLE_MS); return; }
           kbd.msg = "NO PLANES ON MAP"; renderKbd(); return;
@@ -825,7 +830,7 @@
       } else if (code === 10009 || code === 27 || code === 8) {
         if (!kbd.text || code === 27) { kbdBack(); return; }
         kbd.text = kbd.text.slice(0, -1); kbd.msg = "";
-      } else if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code === 32 && !kbd.opts.track)) kbdType(String.fromCharCode(code));   // a real keyboard (desktop)
+      } else if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code === 32 && !kbd.opts.track && !kbd.opts.airport)) kbdType(String.fromCharCode(code));   // a real keyboard (desktop)
       else return;
       renderKbd();
     }
@@ -906,10 +911,18 @@
           .catch(function (e) { console.warn("home search failed:", e); if (kbd) { kbd.msg = "SEARCH FAILED"; renderKbd(); } });
       } });
     }
+    // The map menu's PAN: type an airport code (3 letters) to go there, or take the preselected PICK ON MAP.
+    function airportKbd() {
+      return { prompt: "AIRPORT CODE", max: 3, airport: true, back: function () { showMenu(true); }, enter: function (q) {
+        var p = withSchedule(window.FlightPorts ? window.FlightPorts() : []).filter(function (x) { return x.iata === q; })[0];
+        if (!p) { kbd.msg = "NOT FOUND"; renderKbd(); return; }
+        closeKbd(); window.FlightUI.goAirport(p); showMenu(true);
+      } };
+    }
     function askAirport() {
       hideSettings();
       openKbd({ prompt: "AIRPORT CODE OR CITY", max: 16, back: backToSettings, enter: function (q) {
-        var list = findPorts(q, window.FlightPorts ? window.FlightPorts() : []);
+        var list = findPorts(q, withSchedule(window.FlightPorts ? window.FlightPorts() : []));
         if (!list.length) { kbd.msg = "NOT FOUND"; renderKbd(); return; }
         closeKbd();
         pushScreen(screen("AIRPORT", function () {
@@ -1108,7 +1121,7 @@
       tracking: function () { return map ? map.tracking() : null; },
       stopTrack: function () { if (map && map.tracking()) map.trackStop(); },
       pan: function (dx, dy) { if (map && mapOn) map.panBy(dx, dy); },
-      findAirports: function (q) { return findPorts(q, window.FlightPorts ? window.FlightPorts() : [], 5); },
+      findAirports: function (q) { return findPorts(q, withSchedule(window.FlightPorts ? window.FlightPorts() : []), 5); },
       goAirport: function (p) {   // the search box: show this airport's board and its local map
         if (!map) return;
         if (!mapOn) { setMap(true); restartCycle(); }
