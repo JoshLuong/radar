@@ -310,6 +310,12 @@
     return { iata: t.dep.flightNo || (r && r.iata) || "", origin: t.dep.at, dest: t.arr.at,
              from: end(t.dep.at, t.arr.city, t.dep.pos), to: end(t.arr.at, t.dep.city, t.arr.pos), airline: (r && r.airline) || "" };
   }
+  // A flight that isn't airborne: AeroDataBox's schedule, no position. -> lines for the card.
+  function schedLines(label, l) {
+    var d = l.dep, a = l.arr, end = function (e, tag) { return e.time ? tag + " " + e.time + (e.at ? " " + e.at : "") : ""; };
+    return [label, (a.city || d.at || "?").toUpperCase() + "  TO  " + (d.city || a.at || "?").toUpperCase(),
+            [end(d, "DEP"), end(a, "ARR")].filter(Boolean).join("  \u00b7  "), "NO LIVE POSITION  \u00b7  " + (d.status || "SCHEDULED")].filter(Boolean);
+  }
   // The plane doesn't fit the route: >OFF_NM off the line between its ends, or well clear of both and heading away.
   var OFF_NM = 150, EARTH_NM = 3440.065;
   function offTrack(f, r) {
@@ -1147,7 +1153,7 @@
     // (or after TRK_REPAN_MS, e.g. parked) the view slides ahead again. Zoom: REGION near either end of its route, else CONTINENT.
     var TRK_OTHERS_ALPHA = 0.5, TRK_LEAD = 0.3, TRK_BOX = 0.16, TRK_REPAN_MS = 10 * 60000, TRK_NEAR_NM = 150, TRK_LOST_MS = 60000;
     var SLIDE_MS = 2000, SLIDE_STEP_MS = 40;
-    var trk = null, trkTimer = null, slide = null, slideTimer = null;
+    var trk = null, sch = null, trkTimer = null, slide = null, slideTimer = null;
     var panel = document.createElement("div");
     panel.id = "track-panel"; document.body.appendChild(panel);
     function emOf(f) { return (f && window.FlightAlerts && window.FlightAlerts.emergencyTitle(f)) || null; }
@@ -1279,9 +1285,14 @@
       var out = Math.abs(xy[0] - W / 2) > W * TRK_BOX || Math.abs(xy[1] - H / 2) > H * TRK_BOX;
       if (!slide && trk.locked && (out || now - trk.lastPan > TRK_REPAN_MS)) setTimeout(function () { if (trk && !slide) repan(false); }, 0);
     }
+    function paint(lines) {
+      var html = lines.map(function (l, i) { return "<div" + (i ? "" : ' class="big"') + ">" + l.replace(/&/g, "").replace(/<(?!\/?small>)/g, "") + "</div>"; }).join("");
+      if (panel.innerHTML !== html) panel.innerHTML = html;   // redrawn every frame (radio state), touched only on change
+    }
     function renderPanel() {
       renderMetar();
-      panel.style.display = shown && trk ? "block" : "none";
+      panel.style.display = shown && (trk || sch) ? "block" : "none";
+      if (!trk && sch) { paint(schedLines(sch.label, sch.legs)); return; }
       if (!trk) return;
       var f = trk.fix, r = trk.route, lines = [trk.label + (f && f.cs && f.cs !== trk.label ? "<small>" + f.cs + "</small>" : "")];   // radio callsign beside, smaller
       var dest = (r && ((r.to && r.to.city) || r.dest)) || (trk.landing ? trk.landing.city + "?" : "?");
@@ -1290,7 +1301,7 @@
       var tm = trk.times, end = function (e, tag) { return e && e.time ? tag + " " + e.time + (e.at ? " " + e.at : "") : ""; };
       var times = tm ? [end(tm.dep, "DEP"), end(tm.arr, "ARR")].filter(Boolean).join("  \u00b7  ") : "";
       if (times) lines.push(times);
-      var hold = window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.holdPanel && !trk.ready;   // web: one reveal, once the route and times are in
+      var hold = !trk.ready;   // one reveal, once the route and times are in
       if (hold) lines = [lines[0]];
       if (!f || hold) lines.push("SEARCHING");
       else {
@@ -1318,12 +1329,11 @@
         if (trk.divert) lines.push(!trk.divert.to ? "DIVERTING" : (trk.divert.back ? "RETURNING TO " : "DIVERTING TO ") + trk.divert.to.city.toUpperCase() + "?");   // last: the route line at the top stays the original
         if (Date.now() - trk.seen > TRK_LOST_MS) lines.push("NO SIGNAL");
       }
-      var html = lines.map(function (l, i) { return "<div" + (i ? "" : ' class="big"') + ">" + l.replace(/&/g, "").replace(/<(?!\/?small>)/g, "") + "</div>"; }).join("");
-      if (panel.innerHTML !== html) panel.innerHTML = html;   // redrawn every frame (radio state), touched only on change
+      paint(lines);
     }
     // restore: back to the view from before tracking began (the menu's X, Back).
     function trackStop(restore) {
-      if (!trk) return;
+      if (!trk) { if (sch) { sch = null; renderPanel(); } return; }
       var b = trk.back;
       var A = window.FlightATC;
       if (trk.atc && A) A.setAirport(window.FlightAPI.airport().icao);
@@ -1404,6 +1414,7 @@
       isPicking: function () { return !!pick; },
       // Tracker: found = FlightAPI.findFlight's {hex, cs, query}.
       track: function (found) {
+        if (found.scheduled) { trackStop(); sch = { label: found.query, legs: found.scheduled }; renderPanel(); return; }
         var back = trk ? trk.back : { lat: CENTER.lat, lon: CENTER.lon, zoom: ZOOM };   // switching flights keeps the original view
         trackStop();
         trk = { back: back, atc: found.atc, hex: found.hex, label: found.query, fix: null, route: null, seen: 0, lastPan: 0, locked: false, manual: false, zoom: found.zoom };
@@ -1415,7 +1426,7 @@
         window.FlightAPI.flown(hex).then(function (p) { if (trk && trk.hex === hex) { trk.flown = p; checkOrigin(); renderPanel(); if (shown) draw(); } });
       },
       trackStop: function () { trackStop(true); },
-      tracking: function () { return trk ? trk.label : null; },
+      tracking: function () { return trk ? trk.label : sch ? sch.label : null; },
       // A plane on the map already labelled `q` (AC8151 flies as JZA8151): -> {hex, cs, query} | null.
       onMap: function (q) {
         var a = traffic.filter(function (t) { return t.hex && (t.label === q || t.cs === q); })[0];
@@ -1460,6 +1471,8 @@
   // Node self-check: `node js/map.js`
   if (typeof module !== "undefined" && require.main === module) {
     var assert = require("assert");
+    var sl = schedLines("UA123", { dep: { at: "YVR", city: "San Francisco", time: "14:05", status: "ON TIME" }, arr: { at: "SFO", city: "Vancouver", time: "16:20" } });
+    assert.deepStrictEqual(sl, ["UA123", "VANCOUVER  TO  SAN FRANCISCO", "DEP 14:05 YVR  \u00b7  ARR 16:20 SFO", "NO LIVE POSITION  \u00b7  ON TIME"]);
     var c0 = project(CENTER.lat, CENTER.lon);
     assert.deepStrictEqual(c0, [W / 2, H / 2]);
     var north = project(CENTER.lat + 30 / 60, CENTER.lon);               // 30nm north = the screen's top edge (inside the bleed)

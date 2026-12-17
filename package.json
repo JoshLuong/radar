@@ -1,6 +1,6 @@
 {
   "name": "flightboard",
-  "version": "1.1.4",
+  "version": "1.1.6",
   "description": "FlightBoard - Split-flap departures/arrivals board for Samsung Smart TV",
   "main": "index.html",
   "scripts": {
@@ -10,5 +10,6 @@
   },
   "keywords": ["tizen", "samsung-tv", "split-flap", "solari", "flights", "aeroapi", "opensky"],
   "author": "AmbiFrame Contributors",
-  "license": "MIT"
+  "license": "MIT",
+  "dependencies": { "@netlify/blobs": "^8.1.0" }
 }

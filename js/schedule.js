@@ -15,6 +15,13 @@
   function proxy(route, direct) { return apiBase != null ? apiBase + route : direct; }
   var HOST = "aerodatabox.p.rapidapi.com";
   var BASE = proxy("/adb", "https://" + HOST);
+  // The TV asks the web app's shared copy first (one cache and budget for every device), and AeroDataBox itself only if that can't be reached.
+  var SHARED = typeof window !== "undefined" && apiBase == null ? ((window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.sharedBase) || "https://radar-watch.netlify.app") : null;
+  function adbGet(path, key, f) {
+    var direct = function () { return f(BASE + path, { headers: { "x-rapidapi-key": key, "x-rapidapi-host": HOST } }); };
+    if (!SHARED) return direct();
+    return f(SHARED + "/adb" + path, { headers: { "x-radar": "tv" } }).then(function (r) { return r.status === 403 || r.status >= 500 ? direct() : r; }, direct);
+  }
   var FRESH_MS = 8 * 3600000,   // refetch before the 10h-ahead window runs out; live ADS-B covers in between
       BACK_MS = 2 * 3600000, AHEAD_MS = 10 * 3600000;
   // 2 units/call (confirmed from the rate-limit headers): 180 calls = 360 of the 400 units, leaving slack
@@ -83,14 +90,24 @@
   // Also stops when the account itself (per RapidAPI's last headers, until its
   // reset) is down to UNITS_FLOOR: it counts usage from outside the app too.
   var UNITS_PER_CALL = 2, UNITS_FLOOR = 20;
+  // The first key with credit left (a backup key takes over when the main one runs out); -1, and the limit message, when none.
+  function pick(st, nowUtc, keys) {
+    if (!keys.some(Boolean)) return -1;
+    for (var i = 0; i < keys.length; i++) if (keys[i] && spend(st, CALLS, nowUtc, i, true)) return i;
+    capped(); return -1;
+  }
+  function keysOf(deps) { var c = (typeof window !== "undefined" && window.FLIGHT_CONFIG) || {}; return deps.key != null ? [deps.key] : [c.adbKey || "", c.adbKey2 || ""]; }
   function capped() { if (typeof window !== "undefined" && window.FlightErrors) window.FlightErrors.show("AERODATABOX  \u00b7  MONTHLY LIMIT REACHED"); return false; }
-  function spend(st, n, nowUtc) {
-    if (!st) return true;
-    var k = "adb:" + new Date(nowUtc).toISOString().slice(0, 7), used = Number(st.getItem(k)) || 0;
-    if (used + n > CAP) return capped();
-    var lim = null; try { lim = JSON.parse(st.getItem("adb:limits")); } catch (e) {}
+  var viaServer = apiBase != null;   // proxy.js: one shared cache and budget for every device, so no per-browser counting
+  // i: which key (0 the main one, 1 the backup), each with its own count and RapidAPI balance.
+  function spend(st, n, nowUtc, i, quiet) {
+    if (!st || viaServer) return true;
+    var sfx = i ? "b" : "", out = quiet ? function () { return false; } : capped;
+    var k = "adb:" + new Date(nowUtc).toISOString().slice(0, 7) + sfx, used = Number(st.getItem(k)) || 0;
+    if (used + n > CAP) return out();
+    var lim = null; try { lim = JSON.parse(st.getItem("adb:limits" + (i ? "2" : ""))); } catch (e) {}
     var left = lim && Number(lim["x-ratelimit-api-units-remaining"]);
-    if (lim && lim._resetAt > nowUtc && left - n * UNITS_PER_CALL < UNITS_FLOOR) return capped();
+    if (lim && lim._resetAt > nowUtc && left - n * UNITS_PER_CALL < UNITS_FLOOR) return out();
     st.setItem(k, String(used + n));
     return true;
   }
@@ -126,21 +143,22 @@
     deps = deps || {};
     var st = deps.storage !== undefined ? deps.storage : store();
     var nowUtc = deps.now != null ? deps.now : Date.now();
-    var key = deps.key != null ? deps.key : ((typeof window !== "undefined" && window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.adbKey) || "");
-    var rec = st ? readRec(st, ap.iata) : null;
+    var keys = keysOf(deps), rec = st ? readRec(st, ap.iata) : null;
     if (rec && nowUtc - rec.fetchedAt < FRESH_MS) return Promise.resolve(rec);
     if (inflight[ap.iata]) return inflight[ap.iata];
-    if (!key || !spend(st, CALLS, nowUtc)) return Promise.resolve(standIn(rec, nowUtc));
+    var ki = pick(st, nowUtc, keys);
+    if (ki < 0) return Promise.resolve(standIn(rec, nowUtc));
     var off = rec && rec.offsetMin != null ? rec.offsetMin : guessOffset(ap.lon), localNow = nowUtc + off * 60000;
     var from = fmt(localNow - BACK_MS), to = fmt(localNow + AHEAD_MS), f = deps.fetch || fetch;
-    var url = BASE + "/flights/airports/iata/" + ap.iata + "/" + from + "/" + to +   // no direction: both in one response
+    var path = "/flights/airports/iata/" + ap.iata + "/" + from + "/" + to +   // no direction: both in one response
       "?withLeg=false&withCancelled=true&withCodeshared=true&withCargo=false&withPrivate=false&withLocation=false";
-    var p = f(url, { headers: { "x-rapidapi-key": key, "x-rapidapi-host": HOST } }).then(function (r) {
-      logLimits(r, st);
+    var at = nowUtc;   // behind proxy.js: when the shared copy was fetched, possibly hours ago
+    var p = adbGet(path, keys[ki], f).then(function (r) {
+      logLimits(r, st, ki); at = cachedAt(r, nowUtc);
       return r.ok ? r.json() : Promise.reject(r.status);
     }).then(function (res) {
       var dep = res.departures || [], arr = res.arrivals || [], o = offsetOf([dep, arr]);
-      var out = { fetchedAt: nowUtc, offsetMin: o != null ? o : off, dep: rowsOf(dep, "dep"), arr: rowsOf(arr, "arr") };
+      var out = { fetchedAt: at, offsetMin: o != null ? o : off, dep: rowsOf(dep, "dep"), arr: rowsOf(arr, "arr") };
       if (st) { try { st.setItem("sched:" + ap.iata, JSON.stringify(out)); } catch (e) {} }
       return out;
     }).catch(function (e) { console.warn("AeroDataBox " + ap.iata + " failed:", e); return standIn(rec, nowUtc); })
@@ -191,15 +209,15 @@
     deps = deps || {};
     var st = deps.storage !== undefined ? deps.storage : store();
     var nowUtc = deps.now != null ? deps.now : Date.now();
-    var key = deps.key != null ? deps.key : ((typeof window !== "undefined" && window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.adbKey) || "");
-    var ck = "flt:" + cs, hit = null;   // a number and a callsign never collide (AC8151 vs JZA8151)
+    var keys = keysOf(deps), ck = "flt:" + cs, hit = null;   // a number and a callsign never collide (AC8151 vs JZA8151)
     try { hit = st && JSON.parse(st.getItem(ck)); } catch (e) {}
     if (hit && nowUtc - hit.at < FRESH_MS) return Promise.resolve(hit.legs);
-    if (!cs || !key || !spend(st, CALLS, nowUtc)) return Promise.resolve(null);
+    var ki = cs ? pick(st, nowUtc, keys) : -1;
+    if (ki < 0) return Promise.resolve(null);
     var f = deps.fetch || fetch;
-    return f(BASE + "/flights/" + searchBy + "/" + encodeURIComponent(cs) + "?withAircraftImage=false&withLocation=false&withFlightPlan=false",
-             { headers: { "x-rapidapi-key": key, "x-rapidapi-host": HOST } }).then(function (r) {
-      logLimits(r, st);
+    var at = nowUtc;
+    return adbGet("/flights/" + searchBy + "/" + encodeURIComponent(cs) + "?withAircraftImage=false&withLocation=false&withFlightPlan=false", keys[ki], f).then(function (r) {
+      logLimits(r, st, ki); at = cachedAt(r, nowUtc);
       return r.ok ? r.json() : Promise.reject(r.status);
     }).then(function (list) {
       list = Array.isArray(list) ? list : [list];
@@ -208,15 +226,16 @@
       var best = legs.filter(function (l) { return origin && l.dep.at === origin; })[0] || legNow(legs, nowUtc);
       if (st) {
         if (best) { upsert(st, best.dep.at, "dep", best.dep); upsert(st, best.arr.at, "arr", best.arr); }
-        var rec = JSON.stringify({ at: nowUtc, legs: best }), csKey = best && (best.dep.callSign || best.arr.callSign);
+        var rec = JSON.stringify({ at: at, legs: best }), csKey = best && (best.dep.callSign || best.arr.callSign);
         try { st.setItem(ck, rec); if (csKey) st.setItem("flt:" + csKey, rec); } catch (e) {}   // found by number: the tracker asks by callsign next
       }
       return best;
     }).catch(function (e) { console.warn("AeroDataBox flight " + cs + " failed:", e); return null; });
   }
 
+  function cachedAt(r, nowUtc) { var t = r.headers && r.headers.get ? Number(r.headers.get("x-cached-at")) : 0; return t > 0 && t <= nowUtc ? t : nowUtc; }
   // RapidAPI reports what's left of the plan on each response: keep the latest for checking units/call.
-  function logLimits(r, st) {
+  function logLimits(r, st, i) {
     if (!r.headers || !r.headers.forEach) return;
     var seen = {};
     r.headers.forEach(function (v, k) { if (/ratelimit/i.test(k)) seen[k] = v; });
@@ -224,7 +243,7 @@
     var reset = Number(seen["x-ratelimit-api-units-reset"]);   // seconds until the monthly reset
     if (reset) seen._resetAt = Date.now() + reset * 1000;
     console.log("AeroDataBox limits:", JSON.stringify(seen));
-    if (st) { try { st.setItem("adb:limits", JSON.stringify(seen)); } catch (e) {} }
+    if (st) { try { st.setItem("adb:limits" + (i ? "2" : ""), JSON.stringify(seen)); } catch (e) {} }
   }
   function store() { try { return window.localStorage; } catch (e) { return null; } }
   function usage(nowUtc) {
@@ -297,6 +316,10 @@
       assert.strictEqual(spend(fakeSt, 1, NOW), false, "account nearly out: stop");
       mem["adb:limits"] = JSON.stringify({ "x-ratelimit-api-units-remaining": "21", _resetAt: NOW - 1 });
       assert.strictEqual(spend(fakeSt, 1, NOW), true, "after the reset the old figure no longer counts");
+      mem["adb:limits"] = JSON.stringify({ "x-ratelimit-api-units-remaining": "21", _resetAt: NOW + DAY_MS });
+      assert.strictEqual(pick(fakeSt, NOW, ["a", "b"]), 1, "main key nearly out: the backup takes over");
+      assert.strictEqual(pick(fakeSt, NOW, ["a", ""]), -1, "no backup: stop");
+      mem["adb:limits"] = "";
       return get(SEA, { storage: fakeSt, now: NOW + 3 * DAY_MS, key: "", fetch: okFetch });   // 3 days on, no fetch possible
     }).then(function (h) {
       assert.ok(h.historical);

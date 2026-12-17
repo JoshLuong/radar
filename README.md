@@ -25,7 +25,7 @@ config.xml            Tizen manifest (app id, version, privileges)
 js/
   config.js           LOCAL ONLY, gitignored: keys + home (see Setup)
   api.js              data layer: board merge, ADS-B, routes, ships, flown path
-  schedule.js         AeroDataBox schedules + per-month budget guard
+  schedule.js         AeroDataBox schedules, flight legs, per-month budget guard (TV)
   board.js            split-flap board, settings, quick menu, alerts UI, theme
   map.js              map canvas: layers, tracker, runway/shadow animation
   alerts.js           emergency / military / rare / spotter alert logic
@@ -37,13 +37,15 @@ js/
   geo.js, world.js, land.js                         coastline/land data (generated)
 dev-web.mjs           run the web build locally (LAN, for a phone): ./build_web.sh && node dev-web.mjs
 dev-proxy.js          local CORS proxy for browser testing (:3002)
-proxy.js              the same proxy for the web build (shared by the Netlify function)
+proxy.js              the web build's backend: key-adding proxy + the shared AeroDataBox cache and budget (used by the Netlify function and dev-web.mjs)
+proxy.test.mjs        self-check for proxy.js (node proxy.test.mjs)
 netlify/functions/api.js   Netlify function wrapping proxy.js
 netlify.toml          Netlify build settings
 web/config.js         web build config (no secrets) and window/phone sizing
 web/mobile.js, .css   phone UI (web only, not in the TV package)
 web/make-index.js     turns index.html into the web page (viewport, manifest, phone files)
-web/manifest.webmanifest, icon-*.png   install-as-app files
+web/manifest.webmanifest, icon-*.png, og-image.png   install-as-app files and the link-preview card
+web/make-logo.py      draws those PNGs: the RADAR wordmark in the app font (python3 -I web/make-logo.py)
 build_wgt.sh          TV package
 build_web.sh          web bundle
 ```
@@ -52,18 +54,32 @@ The `js/*.js` data files (`fields`, `bigports`, `world`, `land`, `geo`, `porttz`
 
 ## Data sources
 
-| Source | Used for |
-|---|---|
-| adsb.fi | live aircraft (about 1 request/s per IP) |
-| adsbdb | callsign → route, aircraft details |
-| yvr.ca | YVR schedule (TV and localhost only; blocks cloud servers) |
-| AeroDataBox (RapidAPI) | schedules for other airports, and YVR on the web build |
-| OpenSky | past path of a tracked flight |
-| Pelyr | ships (free plan: 2 requests/min per account, shared by every client) |
-| Open-Meteo | sky/cloud for auto brightness |
-| aviationweather.gov | METAR |
-| GeoMet / RainViewer | weather radar |
-| LiveATC | tower audio |
+Every API below is free or on a free plan. "Via function" means the web build calls it through `proxy.js` (CORS, or a secret key); the TV and `localhost` call it directly or through `dev-proxy.js`.
+
+| Source | Used for | Notes |
+|---|---|---|
+| adsb.fi (`/v2/lat/lon/dist`, `/hex`, `/callsign`, `/reg`, `/sqk`) | live aircraft for the map and board status, the tracker's position, emergency-squawk and spotter alerts | no key; about 1 request/s per IP; via function |
+| adsbdb | callsign → route, aircraft details | no key; CORS open, called directly |
+| yvr.ca | YVR's schedule on the TV and `localhost` | blocks cloud servers, so the web build uses AeroDataBox instead |
+| AeroDataBox (RapidAPI) | schedules for every other airport (and YVR on the web), a flight's times and legs by number or callsign, the "scheduled, not airborne" card | 400 units/month, 2 per call, shared; the web build goes through a shared cache (below) |
+| OpenSky | the path a tracked flight has flown | anonymous credits per day; via function |
+| Pelyr | ships (AIS) on the map | free plan, 2 requests/min per account; via function |
+| Open-Meteo | sky/cloud and daylight for auto brightness (TV), wind grid, weather code for the overhead alert | no key |
+| aviationweather.gov | METAR line on the map | no key; via function |
+| GeoMet (Environment Canada), RainViewer | weather radar and cloud layers | no key |
+| LiveATC | tower audio that follows the airport or tracked plane | streams from `d.liveatc.net` |
+| Photon (komoot) | place search for SETTINGS > HOME | no key |
+
+### AeroDataBox: one shared cache
+
+The account is small and every device draws on it, so on the web build `proxy.js` answers `/adb/*` from a shared store (Netlify Blobs; a temp file in `dev-web.mjs`):
+
+- **One copy per airport** (any time window) or per flight, kept 8 hours (a miss, such as a 404, 1 hour). Devices read the copy and its `x-cached-at` time.
+- **Daily budget, per key:** at most 12 units a day per key are spent upstream, and none once that key's account balance (read from the response headers) is down to 10. A backup key (`ADB_KEY2`) takes over when the main one hits either limit. With no key left it serves the last copy (up to 48 hours old), else answers 429.
+- **Own pages only:** `/adb/*` rejects requests that don't come from the site itself. This is a speed bump; the daily budget is the real protection.
+- **Lazy:** a schedule is fetched when DEP/ARR is opened, not when you tap an airport on the map.
+- **The TV uses it too:** `js/schedule.js` asks the web app's copy first (sending `x-radar: tv`, since the TV's origin isn't the site's), and calls AeroDataBox itself with `adbKey`, then `adbKey2`, only if the web app can't be reached. It counts those direct calls per key and moves to the backup when the main key's balance is low.
+- Test: `node proxy.test.mjs`.
 
 ## Setup
 
@@ -74,6 +90,7 @@ window.FLIGHT_CONFIG = {
   refreshMs: 60000, rows: 10, distNm: 60, utcOffsetMin: -420,
   pelyrKey: "<Pelyr key>",
   adbKey: "<AeroDataBox RapidAPI key>",
+  adbKey2: "<optional backup key, used when adbKey runs low>",
   home: { lat: 0, lon: 0, label: "HOME" }   // default until SETTINGS > HOME
 };
 ```
@@ -108,13 +125,14 @@ for f in api schedule map errors board alerts; do node js/$f.js; done
 - **`build_web.sh`** copies the same `index.html`, `css`, `assets` and `js`, swapping in `web/config.js` as `js/config.js`.
 - **`web/config.js`** has no secrets. It sets `apiBase: ""` (same origin), `yvrApi: false` (YVR's schedule comes from AeroDataBox because yvr.ca blocks cloud servers), and scales the 1080-tall layout to the window width.
 - **Phone layer** (`web/mobile.js`, `web/mobile.css`, active only under `html.mobile`, set by `web/config.js` on a touch screen narrower than 600 px or with `?mobile`): opens on the map; search pill (native keyboard) to track a flight, gear for settings, zoom buttons, a `⋮` button that expands the quick menu, and MAP / DEPARTURES / ARRIVALS tabs. Settings are a full page; HOME and AIRPORT text entry uses the native keyboard. Map gestures: drag pans, pinch zooms, double-tap zooms in, tap a plane tracks it; the map only moves by CSS while fingers are down and is told once on release (one fetch). Alerts drop in from the top like a notification (swipe up to dismiss). It drives the board only through `window.FlightUI` (`js/board.js`), whose hooks are additions the TV never calls. The boards keep their 1920 px width and scroll sideways. "Add to Home Screen" installs it full screen; it keeps the screen awake.
-- **Backend:** `netlify/functions/api.js` serves `proxy.js` on `/adsb/*`, `/pelyr/*`, `/adb/*`, `/awc/*`, `/opensky/*`. It adds the keys server-side, so they never reach the browser.
-- **Environment variables** (Project configuration → Environment variables, marked secret): `ADB_KEY`, `PELYR_KEY`. A change needs a new deploy to take effect.
+- **Share links:** `/track/CALLSIGN` opens the map on that flight. `proxy.js` serves the page with the flight in its link-preview tags; while you track, the address follows the flight, and the phone card has a share button.
+- **Backend:** `netlify/functions/api.js` serves `proxy.js` on `/adsb/*`, `/pelyr/*`, `/adb/*`, `/awc/*`, `/opensky/*`, `/track/*`. It adds the keys server-side, so they never reach the browser.
+- **Environment variables** (Project configuration → Environment variables, marked secret): `ADB_KEY`, `ADB_KEY2` (optional backup), `PELYR_KEY`. A change needs a new deploy to take effect.
 - **Logs:** Netlify → Functions → `api` shows each call. Nothing runs unless a page requests it; there are no scheduled jobs.
 
 ## Limits to know
 
 - **Pelyr:** 2 requests/min per account across the TV, web and localhost together. Several clients open at once cause `PELYR · LIMIT REACHED`.
-- **AeroDataBox:** 400 units/month, hard cap. `schedule.js` counts calls and stops before the cap, and caches each airport for hours. The web build spends units on YVR too.
+- **AeroDataBox:** 400 units/month, hard cap, shared by the TV, the web build and every visitor. See "AeroDataBox: one shared cache". The web build spends units on YVR too.
 - **adsb.fi:** about 1 request/s per IP, shared by every device on the home connection. An occasional 429 shows as `ADSB.FI · BUSY` only if it repeats.
 - **Palette:** the UI uses only `--fg` and `--dim`. Don't add colours.

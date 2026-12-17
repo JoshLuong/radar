@@ -22,15 +22,15 @@ html.mobile #wx-metar { left: 20px; top: calc(112px + var(--sat)); font-size: 16
 html.mobile #atc-badge { right: 20px; bottom: calc(176px + var(--sab) + var(--card-h, 0px)); }
 
 /* Controls (all built by js/mobile.js). */
-#m-top, #m-msg, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-trkclose, #m-back, #m-kb { position: fixed; z-index: 7; filter: brightness(var(--k)); font-family: "Helvetica Neue", Arial, sans-serif; font-weight: 700; }
-#m-top button, #m-tabs button, #m-zoom button, #m-fab, #m-quick button, #m-trkclose, #m-back, #m-kbback {
+#m-top, #m-msg, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-trkclose, #m-share, #m-back, #m-kb { position: fixed; z-index: 7; filter: brightness(var(--k)); font-family: "Helvetica Neue", Arial, sans-serif; font-weight: 700; }
+#m-top button, #m-tabs button, #m-zoom button, #m-fab, #m-quick button, #m-trkclose, #m-share, #m-back, #m-kbback {
   padding: 0; border: 2px solid var(--dim); background: rgba(0, 0, 0, 0.9); color: var(--dim); touch-action: manipulation; font: inherit; }
-#m-top button:active, #m-tabs button:active, #m-zoom button:active, #m-fab:active, #m-quick button:active, #m-trkclose:active, #m-back:active, #m-kbback:active { color: var(--fg); border-color: var(--fg); }
+#m-top button:active, #m-tabs button:active, #m-zoom button:active, #m-fab:active, #m-quick button:active, #m-trkclose:active, #m-share:active, #m-back:active, #m-kbback:active { color: var(--fg); border-color: var(--fg); }
 /* Icons dead centre in their round / square buttons (absolute + auto margins: no flex-on-button quirks) */
 #m-zoom button { position: relative; }
-#m-fab svg, #m-trkclose svg, #m-back svg, #m-kbback svg, #m-zoom svg { position: absolute; inset: 0; margin: auto; display: block; }
+#m-fab svg, #m-trkclose svg, #m-share svg, #m-back svg, #m-kbback svg, #m-zoom svg { position: absolute; inset: 0; margin: auto; display: block; }
 #m-quick svg { display: block; }
-#m-top svg, #m-zoom svg, #m-fab svg, #m-quick svg, #m-trkclose svg, #m-back svg, #m-kbback svg { width: 30px; height: 35px; }
+#m-top svg, #m-zoom svg, #m-fab svg, #m-quick svg, #m-trkclose svg, #m-share svg, #m-back svg, #m-kbback svg { width: 30px; height: 35px; }
 .m-maponly { display: none; }
 html.mobile.map-on .m-maponly { display: flex; }
 html.mobile.m-sheet #m-top, html.mobile.m-sheet #m-msg, html.mobile.m-sheet #m-zoom, html.mobile.m-sheet #m-fab, html.mobile.m-sheet #m-quick, html.mobile.m-sheet #m-tabs { display: none; }
@@ -71,9 +71,10 @@ html.mobile.m-sheet #m-sug { display: none; }
 #m-quick button.off { opacity: 0.4; }
 
 /* Tracked flight: the info panel is a card above the tabs, with a close button. */
-html.mobile #track-panel { left: 14px; right: 14px; top: auto; bottom: calc(96px + var(--sab)); width: auto; padding: 16px 70px 16px 20px; background: #000;
+html.mobile #track-panel { left: 14px; right: 14px; top: auto; bottom: calc(96px + var(--sab)); width: auto; padding: 16px 130px 16px 20px; background: #000;
   border: 2px solid var(--dim); border-radius: 14px; font-size: 18px; letter-spacing: 2px; line-height: 1.5; }
 #m-trkclose { display: none; right: 26px; bottom: calc(96px + var(--sab) + var(--card-h, 0px) - 62px); width: 50px; height: 50px; border-radius: 50%; }
+#m-share { display: none; right: 86px; bottom: calc(96px + var(--sab) + var(--card-h, 0px) - 62px); width: 50px; height: 50px; border-radius: 50%; }
 
 /* Settings: a full-screen page. */
 html.mobile #settings { left: 0; top: 0; right: 0; bottom: 0; width: auto; transform: none; border-radius: 0; padding: calc(92px + var(--sat)) 14px 24px; overflow-y: auto; background: #000; letter-spacing: 2px; }

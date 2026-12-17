@@ -836,8 +836,9 @@
     }).then(function (hit) {
       if ((hit && hit.error === undefined) || !IATA_FLIGHT.test(q) || !window.FlightSchedule) return out(hit);
       return window.FlightSchedule.flightLegs(q, null, null, "number").then(function (l) {
-        var cs = l && (l.dep.callSign || l.arr.callSign);
-        return cs ? firstLive([["callsign", cs]]).then(out) : hit;   // nothing more to try: adsb.fi's failure, if that's what it was
+        var cs = l && (l.dep.callSign || l.arr.callSign), sched = l && { scheduled: l, query: q };   // not live: its schedule, with no position
+        var live = cs ? firstLive([["callsign", cs]]).then(out) : Promise.resolve(hit);   // no callsign to try: adsb.fi's failure, if that's what it was
+        return live.then(function (h) { return h && h.error === undefined ? h : sched || h; });
       });
     });
   }

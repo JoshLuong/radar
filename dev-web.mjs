@@ -4,11 +4,14 @@ import http from "http"; import fs from "fs"; import path from "path"; import os
 import proxy from "./proxy.js";
 const env = Object.fromEntries((fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "").split("\n").map((l) => l.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/)).filter(Boolean).map((m) => [m[1], m[2]]));
 const root = path.resolve("dist/web"), PORT = 8080;
+const cacheFile = path.join(os.tmpdir(), "radar-adb-cache.json");   // survives restarts, so testing doesn't re-buy schedules
+const db = fs.existsSync(cacheFile) ? JSON.parse(fs.readFileSync(cacheFile, "utf8")) : {};
+env.cache = { get: async (k) => db[k] || null, set: async (k, v) => { db[k] = v; fs.writeFileSync(cacheFile, JSON.stringify(db)); } };
 const types = { html: "text/html", js: "text/javascript", css: "text/css", png: "image/png", webmanifest: "application/manifest+json", wav: "audio/wav", mp4: "video/mp4" };
 http.createServer(async (req, res) => {
   const u = new URL(req.url, "http://x");
   if (/^\/(adsb|pelyr|adb|awc|opensky|track)\//.test(u.pathname)) {
-    const r = await proxy.fetch(new Request("http://" + req.headers.host + req.url), env);
+    const r = await proxy.fetch(new Request("http://" + req.headers.host + req.url, { headers: req.headers }), env);
     res.writeHead(r.status, Object.fromEntries(r.headers)); return res.end(Buffer.from(await r.arrayBuffer()));
   }
   const f = path.join(root, u.pathname === "/" ? "index.html" : u.pathname);

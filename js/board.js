@@ -1067,6 +1067,7 @@
       window.FlightAPI.setAirport(p);
       if (window.FlightATC) window.FlightATC.setAirport(p.icao);
       last = null; tickClock();
+      if (mapOn) return;   // the board is hidden: its schedule is fetched when DEP/ARR is opened
       window.FlightAPI.getBoard().then(function (b) { if (window.FlightAPI.airport().iata === p.iata) { last = b; tickClock(); } })
         .catch(function (e) { console.warn("board prefetch failed:", e); });
     }
