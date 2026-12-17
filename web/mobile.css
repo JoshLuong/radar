@@ -73,7 +73,7 @@ html.mobile.m-sheet #m-sug { display: none; }
 /* Tracked flight: the info panel is a card above the tabs, with a close button. */
 html.mobile #track-panel { left: 14px; right: 14px; top: auto; bottom: calc(96px + var(--sab)); width: auto; padding: 16px 70px 16px 20px; background: #000;
   border: 2px solid var(--dim); border-radius: 14px; font-size: 18px; letter-spacing: 2px; line-height: 1.5; }
-#m-trkclose { display: none; right: 24px; bottom: calc(96px + var(--sab) + var(--card-h, 0px) - 62px); width: 50px; height: 50px; border-radius: 50%; }
+#m-trkclose { display: none; right: 26px; bottom: calc(96px + var(--sab) + var(--card-h, 0px) - 62px); width: 50px; height: 50px; border-radius: 50%; }
 
 /* Settings: a full-screen page. */
 html.mobile #settings { left: 0; top: 0; right: 0; bottom: 0; width: auto; transform: none; border-radius: 0; padding: calc(92px + var(--sat)) 14px 24px; overflow-y: auto; background: #000; letter-spacing: 2px; }

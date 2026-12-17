@@ -140,7 +140,7 @@
     } else if (kbWas) kbin.blur();
     kbWas = kbd;
     var panel = $("track-panel");
-    root.style.setProperty("--card-h", (trk && panel ? Math.ceil(panel.getBoundingClientRect().height / parseFloat(root.style.zoom || 1)) : 0) + "px");
+    root.style.setProperty("--card-h", (trk && panel ? panel.offsetHeight : 0) + "px");
   }
   setInterval(sync, 400);
   window.addEventListener("flightui", function () { ui().show("map"); sync(); });   // a phone opens on the map
