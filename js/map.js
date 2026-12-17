@@ -566,13 +566,14 @@
       });
     }
     if (ZOOM >= 2) {                                   // airports you can jump to at this zoom
-      g.font = "700 14px 'Helvetica Neue', Arial, sans-serif"; g.textBaseline = "middle"; g.fillStyle = L.runway;
+      var touch = typeof window !== "undefined" && window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.touchMap;   // web phones: airports are tap targets, so bigger and always named
+      g.font = "700 " + (touch ? 18 : 14) + "px 'Helvetica Neue', Arial, sans-serif"; g.textBaseline = "middle"; g.fillStyle = touch ? DIM : L.runway;
       ports().forEach(function (p) {
         if (!eligible(p, ZOOM)) return;
         var xy = project(p.lat, p.lon);
         if (xy[0] < -20 || xy[0] > W + 20 || xy[1] < -20 || xy[1] > H + 20) return;
-        g.beginPath(); g.arc(xy[0], xy[1], 2.5, 0, Math.PI * 2); g.fill();
-        if (ZOOM <= 3) g.fillText(p.iata, xy[0] + 6, xy[1]);
+        g.beginPath(); g.arc(xy[0], xy[1], touch ? 4.5 : 2.5, 0, Math.PI * 2); g.fill();
+        if (ZOOM <= 3 || touch) g.fillText(p.iata, xy[0] + (touch ? 9 : 6), xy[1]);
       });
     }
     if (ZOOM <= 1) {
@@ -1434,7 +1435,10 @@
       },
       planeAt: function (x, y, r) {
         var best = null, bd = r * r;
-        pickable(Date.now()).forEach(function (p) { var d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y); if (d <= bd) { bd = d; best = p; } });
+        pickable(Date.now()).forEach(function (p) {   // the icon or its label (drawn to the right) counts
+          var dy = (p.y - y) * (p.y - y), d = Math.min((p.x - x) * (p.x - x), (p.x + 45 - x) * (p.x + 45 - x)) + dy;
+          if (d <= bd) { bd = d; best = p; }
+        });
         return best ? { hex: best.a.hex, cs: best.a.cs || "", query: best.a.label || best.a.cs || best.a.hex.toUpperCase() } : null;
       },
       panPort: function () { return pan && pan.port; },

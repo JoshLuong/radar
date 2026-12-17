@@ -23,6 +23,7 @@ window.FLIGHT_CONFIG = {
   if (mobile) {
     cfg.screenH = Math.ceil(innerHeight / phoneZoom());
     root.classList.add("mobile");
+    cfg.touchMap = true;   // map.js: bigger, named airport dots to tap
     set("--screen-w", w + "px"); set("--screen-h", cfg.screenH + "px");
     set("--kbd-fit", Math.min(1, (w - 16) / 830));
   } else set("--screen-w", w + "px");

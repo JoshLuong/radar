@@ -1101,6 +1101,14 @@
       tracking: function () { return map ? map.tracking() : null; },
       stopTrack: function () { if (map && map.tracking()) map.trackStop(); },
       pan: function (dx, dy) { if (map && mapOn) map.panBy(dx, dy); },
+      findAirports: function (q) { return findPorts(q, window.FlightPorts ? window.FlightPorts() : [], 5); },
+      goAirport: function (p) {   // the search box: show this airport's board and its local map
+        if (!map) return;
+        if (!mapOn) { setMap(true); restartCycle(); }
+        if (p.iata !== window.FlightAPI.airport().iata) selectAirport(p);
+        map.setView(p.lat, p.lon, map.homeZoom);
+      },
+      trackPlane: function (found) { if (map && mapOn) map.track(found); },   // found: planeAt's result, tracked as the TRACK picker does
       airportAt: function (x, y, r) {   // a tap on an airport switches the board and the map to it; -> the airport or null
         var p = map && mapOn ? map.portAt(x, y, r) : null;
         if (p && p.iata !== window.FlightAPI.airport().iata) { selectAirport(p); map.setView(p.lat, p.lon, map.homeZoom); }

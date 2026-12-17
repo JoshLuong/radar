@@ -45,18 +45,37 @@
   var NATIVE = ' type="text" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="characters"';
 
   // Search pill (track a flight) + settings, map only.
-  var top = mk("form", "m-top", "m-maponly", '<input id="m-q"' + NATIVE + ' placeholder="TRACK A FLIGHT" enterkeyhint="search" maxlength="8"><button type="button" id="m-gear">' + ICON.gear + "</button>");
+  var top = mk("form", "m-top", "m-maponly", '<input id="m-q"' + NATIVE + ' placeholder="FLIGHT OR AIRPORT" enterkeyhint="search" maxlength="16">');
   var msg = mk("div", "m-msg", "m-maponly");
   var q = $("m-q");
+  // Letters only might be an airport (code or city): suggestions list below; a digit means a flight.
+  var sug = mk("div", "m-sug", "m-maponly");
+  function airports(text) { return /^[A-Z ,.'-]{2,}$/.test(text) && ui() ? ui().findAirports(text) : []; }
+  function goAirport(p) {
+    ui().goAirport(p); q.value = ""; q.blur(); sug.innerHTML = "";
+    msg.textContent = p.iata + " " + String(p.city || "").toUpperCase(); setTimeout(function () { msg.textContent = ""; }, 3000);
+    sync();
+  }
   top.addEventListener("submit", function (e) {
     e.preventDefault();
-    var text = q.value.trim().toUpperCase();
+    var text = q.value.trim().toUpperCase(), found = airports(text);
     if (!text || !ui()) return;
+    if (found.length) { goAirport(found[0]); return; }
     msg.textContent = "SEARCHING";
     ui().track(text, function (m) { msg.textContent = m; if (!m) { q.value = ""; q.blur(); } sync(); });
   });
-  q.addEventListener("input", function () { msg.textContent = ""; });
-  $("m-gear").addEventListener("click", function () { if (ui()) ui().toggleSettings(); sync(); });
+  q.addEventListener("input", function () {
+    msg.textContent = "";
+    var found = airports(q.value.trim().toUpperCase());
+    sug.innerHTML = "";
+    found.forEach(function (p) {
+      var b = document.createElement("button");
+      b.type = "button"; b.textContent = p.iata + "  " + String(p.city || "").toUpperCase();
+      b.addEventListener("click", function () { goAirport(p); });
+      sug.appendChild(b);
+    });
+  });
+  q.addEventListener("blur", function () { setTimeout(function () { sug.innerHTML = ""; }, 250); });   // after a suggestion's tap lands
 
   // Bottom tabs.
   var tabs = mk("div", "m-tabs", "", [["map", "MAP"], ["dep", "DEPARTURES"], ["arr", "ARRIVALS"]].map(function (t) { return '<button data-v="' + t[0] + '">' + t[1] + "</button>"; }).join(""));
@@ -145,7 +164,7 @@
   // Map gestures. While fingers are down the map canvases only move by CSS; the map is told once, when they lift
   // (one redraw, one traffic fetch). Drag pans, pinch zooms a level or two, double-tap zooms in there, tap a plane tracks it.
   var ptr = {}, g = null, lastTap = null;
-  var SKIP = "#m-top, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-trkclose, #m-back, #m-kb, #track-panel, #settings, #alert, #wx-metar";
+  var SKIP = "#m-top, #m-sug, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-trkclose, #m-back, #m-kb, #track-panel, #settings, #alert, #wx-metar";
   var canvases = function () { return document.querySelectorAll("canvas.map"); };
   function xform(t, origin) { [].forEach.call(canvases(), function (c) { c.style.transformOrigin = origin || "0 0"; c.style.transform = t; }); }
   function pts() { return Object.keys(ptr).map(function (k) { return ptr[k]; }); }
@@ -155,6 +174,7 @@
   }
   document.addEventListener("pointerdown", function (e) {
     if (!gestureOn(e)) return;
+    if (e.isPrimary) { ptr = {}; g = null; xform(""); }   // a first finger starts afresh, whatever a lost lift left behind
     var cv = canvases()[0];
     if (!cv) return;
     if (!g) { var r = cv.getBoundingClientRect(); g = { s: r.width / cv.offsetWidth, left: r.left, top: r.top, w: cv.offsetWidth, h: cv.offsetHeight, mode: "", ratio: 1 }; }
@@ -175,16 +195,16 @@
       return;
     }
     var dx = p.x - p.x0, dy = p.y - p.y0;
-    if (g.mode !== "pan" && Math.hypot(dx, dy) < 10) return;   // a tap wobbles
+    if (g.mode !== "pan" && Math.hypot(dx, dy) < 18) return;   // a finger tap wobbles
     g.mode = "pan"; g.dx = dx / g.s; g.dy = dy / g.s;
     xform("translate(" + g.dx + "px," + g.dy + "px)");
   });
   function tap(p) {
-    var mx = (p.x - g.left) / g.s, my = (p.y - g.top) / g.s, hit = ui().planeAt(mx, my, 50), now = Date.now();
+    var mx = (p.x - g.left) / g.s, my = (p.y - g.top) / g.s, hit = ui().planeAt(mx, my, 48), now = Date.now();
     if (hit) {
       lastTap = null; setQuick(false); msg.textContent = "";
-      ui().track(hit.query, function (m) { msg.textContent = m; sync(); });
-    } else if ((hit = ui().airportAt(mx, my, 44))) {
+      ui().trackPlane(hit);
+    } else if ((hit = ui().airportAt(mx, my, 56))) {
       lastTap = null; setQuick(false);
       msg.textContent = hit.iata + " " + String(hit.city || "").toUpperCase();
       setTimeout(function () { msg.textContent = ""; }, 3000);
