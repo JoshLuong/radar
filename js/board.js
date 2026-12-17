@@ -478,6 +478,12 @@
       mode = idx;
       last.departures = visible(last, 0); last.arrivals = visible(last, 1);
       titleEl.textContent = MODES[mode] + (window.FlightAPI.isHome() ? "" : " \u00b7 " + window.FlightAPI.airport().iata);
+      var ps = mode === 0 ? last.depPages : last.arrPages;
+      if (ps && ps.length > 1) {   // a busy airport's time slot: (1/3)
+        var pg = document.createElement("span");
+        pg.className = "pg"; pg.textContent = " (" + (Math.min(page[mode], ps.length - 1) + 1) + "/" + ps.length + ")";
+        titleEl.appendChild(pg);
+      }
       flip(mode === 0 ? last.departures : last.arrivals);
     }
     var loading = false;
