@@ -550,9 +550,8 @@
 
   // The rows worth showing "now", in this order of priority: flights 15+ minutes past their time that haven't left or
   // landed (delayed), then upcoming, then gone (DEPARTED/ARRIVED) rows for context. Under DELAYED_MS a flight is
-  // probably just gone (a schedule can be hours old and not know). Only the latest few late rows fit (lateMax).
-  // o.lateMax: most late rows (default: leave UPCOMING_MIN rows for what's next). o.back (ms): with no late rows,
-  // keep every gone row that recent.
+  // probably just gone (a schedule can be hours old and not know). Every late row stays, in time order with the rest.
+  // o.back (ms): with no late rows, keep every gone row that recent.
   var DELAYED_MS = 15 * 60000, UPCOMING_MIN = 4;
   function windowNow(rows, n, nowMs, o) {
     o = o || {};
@@ -566,19 +565,18 @@
       else gone.push(r);
     });
     gone = gone.filter(function (r) { return r._sched && naiveMs(r._sched) <= nowMs; });   // a gone row from the future (left early) is no context
-    var max = o.lateMax || Math.max(1, n - UPCOMING_MIN), sure = late.filter(function (r) { return r._ground; }).slice(-max);
-    var kept = late.filter(function (r) { return !r._ground; }).slice(-(max - sure.length)).concat(sure).sort(byTime), open = kept.concat(coming);
-    var g = Math.min(gone.length, Math.max(1, n - open.length));
-    if (o.back != null && !kept.length) { gone = gone.filter(function (r) { return nowMs - naiveMs(r._sched) <= o.back; }); g = gone.length; }
+    var open = late.concat(coming), g = Math.min(gone.length, Math.max(1, n - open.length));
+    if (o.back != null && !late.length) { gone = gone.filter(function (r) { return nowMs - naiveMs(r._sched) <= o.back; }); g = gone.length; }
     return open.slice(0, Math.max(0, n - g)).concat(g ? gone.slice(-g) : []).sort(byTime);
   }
 
   // A very busy airport (more than BUSY_ROWS flights within BUSY_NEAR_MS of now), or one with more delayed flights
-  // than a page leaves room for, gets up to MAX_PAGES time slots of `n` rows: delayed flights first, then what's
-  // next (a quiet delayed-free board starts PAGE_BACK_MS back). The board flips through them.
+  // than a page leaves room for, gets time slots of `n` rows: every delayed flight, then up to MAX_PAGES of what's
+  // next (a delayed-free board starts PAGE_BACK_MS back). The board flips through them.
   var BUSY_ROWS = 12, BUSY_NEAR_MS = 10 * 60000, PAGE_BACK_MS = 10 * 60000, MAX_PAGES = 3;
   function pagesOf(live, yvr, n, nowMs) {
-    var all = mergeColumn(live, yvr, n * MAX_PAGES, nowMs, { back: PAGE_BACK_MS, lateMax: n * (MAX_PAGES - 1) });   // delayed flights fill the first pages; the last is what's next
+    var delayed = yvr.filter(function (r) { return isLate(r, nowMs); }).length;
+    var all = mergeColumn(live, yvr, n * MAX_PAGES + delayed, nowMs, { back: PAGE_BACK_MS });
     var near = all.filter(function (r) { return Math.abs(r._ms - nowMs) <= BUSY_NEAR_MS; }).length;
     var late = all.filter(function (r) { return !r._live && nowMs - r._ms >= DELAYED_MS && !/^(DEPART|ARRIV)/.test(r.status); }).length;
     if (near <= BUSY_ROWS && late <= n - UPCOMING_MIN) return [mergeColumn(live, yvr, n, nowMs)];
@@ -627,8 +625,7 @@
   }
 
   // Delayed or gone? A schedule can be hours old, so flights past their time are looked up on ADS-B by callsign (one
-  // batched request): airborne = DEPARTED (an arrival on the ground = ARRIVED); a departure sitting on the ground is
-  // confirmed delayed (_ground, shown first). Not found says nothing: the transponder may be off, or the flight
+  // batched request): airborne = DEPARTED (an arrival on the ground = ARRIVED). Parked or not found says nothing: the transponder may be off, or the flight
   // flies under another operator's callsign (AC8466 is Jazz, JZA8466).
   var LATE_CHECK_MAX = 60, CHECK_REUSE_MS = 45000, lateAt = { key: "", at: 0, p: null };
   function callsignOf(r) {
@@ -658,7 +655,7 @@
       if (!a) return r;
       var onGround = a.alt_baro === "ground";
       if (isArr) return onGround ? Object.assign({}, r, { status: "ARRIVED" }) : r;
-      return onGround ? Object.assign({}, r, { _ground: true }) : Object.assign({}, r, { status: "DEPARTED" });
+      return onGround ? r : Object.assign({}, r, { status: "DEPARTED" });
     });
   }
 
@@ -1048,9 +1045,9 @@
     // windowNow centers on current time: shows recent-past + upcoming, not day start.
     var mk = function (offsetMin) { return { _sched: iso(offsetMin), flightNo: "F" + offsetMin, status: "" }; };
     var day = [mk(-300), mk(-200), mk(-100), mk(-20), mk(-5), mk(10), mk(60), mk(120)];
-    var win = windowNow(day, 4, NOW);
-    // -20 is 15+ minutes past its time and not gone, so it stays; -5 is the one gone row for context
-    assert.deepStrictEqual(win.map(function (r) { return r.flightNo; }), ["F-20", "F-5", "F10", "F60"]);
+    var win = windowNow(day, 10, NOW);
+    // every flight 15+ minutes past its time and not gone stays, in time order; -5 is the one gone row for context
+    assert.deepStrictEqual(win.map(function (r) { return r.flightNo; }), ["F-300", "F-200", "F-100", "F-20", "F-5", "F10", "F60", "F120"]);
 
     // Past its time and not departed: stays on the board, DELAYED once 15+ minutes late; departed ones go first.
     var busy = [{ flightNo: "OLD", status: "DEPARTED", _sched: iso(-10) }, { flightNo: "EI126", status: "ON TIME", _sched: iso(-25), dir: "dep" }];
@@ -1076,16 +1073,19 @@
     assert.deepStrictEqual(lp[0].slice(0, 8).map(function (r) { return r.flightNo; }), ["L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7"]);
     assert.ok(lp[0].concat(lp[1] || []).some(function (r) { return r.flightNo === "N5"; }), "upcoming follow the delayed");
 
-    // Late flights are looked up on ADS-B: airborne = departed, parked = confirmed delayed (kept first).
+    // Late flights are looked up on ADS-B: airborne = departed; parked or not found stays delayed.
     airlineIcao.EI = "EIN"; airlineIcao.AC = "ACA";
     assert.strictEqual(callsignOf({ flightNo: "EI126" }), "EIN126"); assert.strictEqual(callsignOf({ flightNo: "ZZ9" }), ""); assert.strictEqual(callsignOf({ flightNo: "AC8466", callSign: "JZA8466" }), "JZA8466");
     var lr = [{ flightNo: "EI126", status: "ON TIME", _sched: iso(-26) }, { flightNo: "AC1", status: "ON TIME", _sched: iso(-20) }, { flightNo: "AC2", status: "ON TIME", _sched: iso(-5) }];
     var ck = checkLate(lr, { ACA1: { alt_baro: 31000 }, EIN126: { alt_baro: "ground" }, ACA2: { alt_baro: 100 } }, false, NOW);
-    assert.strictEqual(ck[0]._ground, true); assert.strictEqual(ck[1].status, "DEPARTED"); assert.strictEqual(ck[2].status, "ON TIME", "under 15 minutes isn't checked");
+    assert.strictEqual(ck[0].status, "ON TIME", "parked stays as it was"); assert.strictEqual(ck[1].status, "DEPARTED"); assert.strictEqual(ck[2].status, "ON TIME", "under 15 minutes isn't checked");
     assert.strictEqual(checkLate([lr[1]], { ACA1: { alt_baro: "ground" } }, true, NOW)[0].status, "ARRIVED");
-    var gp = []; for (var q2 = 0; q2 < 8; q2++) gp.push({ flightNo: "G" + q2, status: "ON TIME", _sched: iso(-20 + q2) });
-    gp[0]._ground = true;
-    assert.ok(windowNow(gp.concat([{ flightNo: "X1", status: "", _sched: iso(5) }]), 6, NOW, { lateMax: 2 }).some(function (r) { return r.flightNo === "G0"; }), "a confirmed-parked flight keeps its row");
+    // No cap on delayed flights: all of them, in time order, then what's next.
+    var dl = []; for (var q2 = 0; q2 < 14; q2++) dl.push({ flightNo: "D" + q2, status: "ON TIME", _sched: iso(-70 + q2 * 3) });
+    for (var q3 = 0; q3 < 12; q3++) dl.push({ flightNo: "E" + q3, status: "ON TIME", _sched: iso(2 + q3 * 4) });
+    var dpg = pagesOf([], dl, 10, NOW), dnos = [].concat.apply([], dpg).map(function (r) { return r.flightNo; });
+    for (var q4 = 0; q4 < 14; q4++) assert.ok(dnos.indexOf("D" + q4) >= 0, "delayed D" + q4 + " shown, even an hour late");
+    assert.ok(dnos.indexOf("E0") > dnos.indexOf("D13"), "on-time flights follow in their slot");
 
     var cs = function (no, id, gate) {
       return { FlightNumber: no, FlightID: id, FlightScheduledTime: "2026-12-11T17:19:00",
