@@ -70,13 +70,14 @@ Every API below is free or on a free plan. "Via function" means the web build ca
 | LiveATC | tower audio that follows the airport or tracked plane | streams from `d.liveatc.net` |
 | Photon (komoot) | place search for SETTINGS > HOME | no key |
 
-### AeroDataBox: one shared cache
+### Shared cache (AeroDataBox and Pelyr)
 
 The account is small and every device draws on it, so on the web build `proxy.js` answers `/adb/*` from a shared store (Netlify Blobs; a temp file in `dev-web.mjs`):
 
 - **One copy per airport** (any time window) or per flight, kept 8 hours (a miss, such as a 404, 1 hour). Devices read the copy and its `x-cached-at` time.
 - **Daily budget, per key:** at most 12 units a day per key are spent upstream, and none once that key's account balance (read from the response headers) is down to 10. Backup keys (`ADB_KEY2`, `ADB_KEY3`) take over, in order, when the one before hits either limit. With no key left it serves the last copy (up to 48 hours old), else answers 429.
 - **Own pages only:** `/adb/*` rejects requests that don't come from the site itself. This is a speed bump; the daily budget is the real protection.
+- **Pelyr (ships)** goes through the same store: one copy per box (snapped to 0.1°) for 60 seconds, at most 2 upstream calls a minute across all boxes (the free plan's limit, now counted once for every device), and the last copy (up to 15 minutes) when over it.
 - **Lazy:** a schedule is fetched when DEP/ARR is opened, not when you tap an airport on the map.
 - **Coverage check:** AeroDataBox lists, free, the airports it has schedules for. That list is kept a week (here and in the browser/TV), and a board for any other airport doesn't spend the 2 units; it runs on live aircraft alone.
 - **The TV uses it too:** `js/schedule.js` asks the web app's copy first (sending `x-radar: tv`, since the TV's origin isn't the site's), and calls AeroDataBox itself with `adbKey`, then `adbKey2`, then `adbKey3`, only if the web app can't be reached. It counts those direct calls per key and moves to the backup when the main key's balance is low.
@@ -134,7 +135,7 @@ for f in api schedule map errors board alerts; do node js/$f.js; done
 
 ## Limits to know
 
-- **Pelyr:** 2 requests/min per account across the TV, web and localhost together. Several clients open at once cause `PELYR · LIMIT REACHED`.
-- **AeroDataBox:** 400 units/month, hard cap, shared by the TV, the web build and every visitor. See "AeroDataBox: one shared cache". The web build spends units on YVR too.
+- **Pelyr:** 2 requests/min per account; the web app and the TV now share one cached copy, so several clients no longer multiply it. Several clients open at once cause `PELYR · LIMIT REACHED`.
+- **AeroDataBox:** 400 units/month, hard cap, shared by the TV, the web build and every visitor. See "Shared cache (AeroDataBox and Pelyr)". The web build spends units on YVR too.
 - **adsb.fi:** about 1 request/s per IP, shared by every device on the home connection. An occasional 429 shows as `ADSB.FI · BUSY` only if it repeats.
 - **Palette:** the UI uses only `--fg` and `--dim`. Don't add colours.

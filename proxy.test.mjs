@@ -32,4 +32,9 @@ assert.strictEqual((await proxy.fetch(new Request("http://x/adb/flights/number/A
 const cov = await ask("/adb/health/services/feeds/FlightSchedules/airports");   // free tier: allowed even with every key spent, and kept
 assert.strictEqual(cov.status, 200); const before = calls;
 assert.strictEqual((await ask("/adb/health/services/feeds/FlightSchedules/airports")).headers.get("x-adb-cache"), "hit"); assert.strictEqual(calls, before);
+const s1 = await ask("/pelyr/v1/vessels?bbox=1,2,3,4"); assert.strictEqual(s1.headers.get("x-adb-cache"), "miss");
+const c0 = calls;
+assert.strictEqual((await ask("/pelyr/v1/vessels?bbox=1,2,3,4")).headers.get("x-adb-cache"), "hit"); assert.strictEqual(calls, c0, "ships: the same box within a minute is shared");
+assert.strictEqual((await ask("/pelyr/v1/vessels?bbox=5,6,7,8")).status, 200);
+assert.strictEqual((await ask("/pelyr/v1/vessels?bbox=9,9,9,9")).status, 429, "a third box in the minute: over the free plan's 2/min");
 console.log("proxy ok");

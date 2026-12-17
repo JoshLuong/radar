@@ -24,6 +24,8 @@
       .then(function (j) { return (j && (j.aircraft || j.ac)) || []; });
   }
   var PELYR_BASE = proxy("/pelyr", "https://api.pelyr.com");
+  // The TV asks the web app's shared copy first (one cache, and the free plan's 2 requests/min counted once), and Pelyr itself only if that can't be reached.
+  var SHARED = typeof window !== "undefined" && apiBase == null ? ((window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.sharedBase) || "https://radar-watch.netlify.app") : null;
   var ADSBDB_BASE = "https://api.adsbdb.com/v0";   // sends CORS *, no proxy needed
 
   // The airport the board shows. YVR uses yvr.ca; any other uses AeroDataBox
@@ -664,8 +666,11 @@
   function getShips(box) {
     var key = cfg().pelyrKey;
     if (!key) return Promise.resolve([]);
-    var url = PELYR_BASE + "/v1/vessels?bbox=" + [box.west, box.south, box.east, box.north].map(function (v) { return v.toFixed(4); }).join(",") + "&max=1000";
-    return fetch(url, { headers: { Authorization: "Bearer " + key } })
+    // Snapped outward to 0.1 deg, so devices looking at nearly the same place share one copy.
+    var snap = [Math.floor(box.west * 10), Math.floor(box.south * 10), Math.ceil(box.east * 10), Math.ceil(box.north * 10)].map(function (v) { return (v / 10).toFixed(1); }).join(",");
+    var path = "/v1/vessels?bbox=" + snap + "&max=1000";
+    var direct = function () { return fetch(PELYR_BASE + path, { headers: { Authorization: "Bearer " + key } }); };
+    return (SHARED ? fetch(SHARED + "/pelyr" + path, { headers: { "x-radar": "tv" } }).then(function (r) { return r.status === 403 || r.status >= 500 ? direct() : r; }, direct) : direct())
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (j) { return (j.vessels || []).map(toShip).filter(Boolean); });
   }

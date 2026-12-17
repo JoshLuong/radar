@@ -13,6 +13,7 @@ const ROUTES = [
 // env.cache = { get(key), set(key, value) } (Netlify Blobs in the function, a file in dev-web.mjs).
 const TTL = 8 * 3600e3, FREE_TTL = 7 * 24 * 3600e3, MISS_TTL = 3600e3, STALE = 48 * 3600e3, UNITS = 2, DAY_UNITS = 12, FLOOR = 10;
 const ADB = ROUTES.find(([p]) => p === "/adb/");
+const PEL = ROUTES.find(([p]) => p === "/pelyr/"), PEL_TTL = 60e3, PEL_STALE = 15 * 60e3, PEL_PER_MIN = 2;   // Pelyr free plan: 2 requests a minute for the whole account
 const CORS = { "access-control-allow-origin": "*", "access-control-expose-headers": "*" };
 
 function reply(e, how) {
@@ -20,10 +21,30 @@ function reply(e, how) {
   for (const [k, v] of Object.entries(e.rl || {})) h.set(k, v);
   return new Response(e.status === 204 ? null : e.body, { status: e.status, headers: h });
 }
-async function adb(req, env, u) {
-  // Only our own pages and the TV app, which says so (a speed bump: the daily cap below is the real protection).
+// Only our own pages and the TV app, which says so (a speed bump: the budgets below are the real protection).
+function ours(req, u) {
   const from = req.headers.get("origin") || req.headers.get("referer") || "";
-  if (req.headers.get("sec-fetch-site") !== "same-origin" && !from.startsWith(u.origin) && req.headers.get("x-radar") !== "tv") return new Response("forbidden", { status: 403 });
+  return req.headers.get("sec-fetch-site") === "same-origin" || from.startsWith(u.origin) || req.headers.get("x-radar") === "tv";
+}
+// Ships: one copy per (snapped) box for a minute, and at most PEL_PER_MIN upstream calls a minute across all boxes; over that, the last copy.
+async function pelyr(req, env, u) {
+  if (!ours(req, u)) return new Response("forbidden", { status: 403 });
+  const key = "pel:" + u.pathname + u.search, now = Date.now(), hit = await env.cache.get(key);
+  if (hit && now - hit.at < PEL_TTL) return reply(hit, "hit");
+  const old = hit && now - hit.at < PEL_STALE ? () => reply(hit, "stale") : null;
+  const recent = ((await env.cache.get("pel-calls")) || []).filter((t) => now - t < 60e3);
+  if (recent.length >= PEL_PER_MIN) return old ? old() : new Response('{"error":"rate"}', { status: 429, headers: { "content-type": "application/json" } });
+  await env.cache.set("pel-calls", [...recent, now]);
+  const up = await fetch(PEL[1] + u.pathname.slice(PEL[0].length) + u.search, { headers: { "user-agent": "window-seat", ...PEL[2](env) } });
+  if (up.ok) {
+    const e = { at: now, status: 200, type: up.headers.get("content-type") || "application/json", body: await up.text() };
+    await env.cache.set(key, e);
+    return reply(e, "miss");
+  }
+  return old ? old() : new Response(await up.text(), { status: up.status, headers: { "content-type": up.headers.get("content-type") || "application/json" } });
+}
+async function adb(req, env, u) {
+  if (!ours(req, u)) return new Response("forbidden", { status: 403 });
   const free = u.pathname.startsWith("/adb/health/");   // AeroDataBox's free tier (airport coverage): no units, no daily budget, kept a week
   const ap = /^\/adb\/flights\/airports\/(?:iata|icao)\/([A-Za-z0-9]+)\//.exec(u.pathname);
   const key = ap ? "ap:" + ap[1].toUpperCase() : "p:" + u.pathname + u.search, now = Date.now();
@@ -69,9 +90,10 @@ export default {
         .replace("</head>", '<meta property="og:url" content="' + u.origin + "/track/" + cs + '"></head>');
       return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=300" } });
     }
-    if (u.pathname.startsWith("/adb/") && env.cache) {   // the TV (another origin) reads it too
+    const shared = env.cache && (u.pathname.startsWith("/adb/") ? adb : u.pathname.startsWith("/pelyr/") ? pelyr : null);
+    if (shared) {   // the TV (another origin) reads these too
       if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: { ...CORS, "access-control-allow-headers": "*", "access-control-allow-methods": "GET" } });
-      const res = await adb(req, env, u);
+      const res = await shared(req, env, u);
       for (const [k, v] of Object.entries(CORS)) res.headers.set(k, v);
       return res;
     }
