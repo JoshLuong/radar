@@ -26,7 +26,7 @@ window.FLIGHT_CONFIG = {
     set("--screen-w", w + "px"); set("--screen-h", cfg.screenH + "px");
     set("--kbd-fit", Math.min(1, (w - 16) / 830));
   } else set("--screen-w", w + "px");
-  var fit = function () { root.style.zoom = mobile ? phoneZoom() : Math.min(innerWidth / w, innerHeight / 1080); };
+  var fit = function () { var z = mobile ? phoneZoom() : Math.min(innerWidth / w, innerHeight / 1080); root.style.zoom = z; set("--z", z); };   // --z: css divides the safe-area insets by it
   fit();
   addEventListener("resize", function () {
     fit(); clearTimeout(timer);

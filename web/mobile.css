@@ -1,6 +1,6 @@
 /* Phones, web build only (html.mobile, set by web/config.js; js/mobile.js builds the controls).
    Sizes are in the page's units (the phone is scaled 0.7). Palette: --fg and --dim only. */
-html.mobile { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
+html.mobile { --sat: calc(env(safe-area-inset-top, 0px) / var(--z, 1)); --sab: calc(env(safe-area-inset-bottom, 0px) / var(--z, 1)); overscroll-behavior: none; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
 
 /* The board keeps its width and the stage scrolls sideways (not the page: the fixed panels are anchored to body). */
 html.mobile .stage { align-items: flex-start; padding: 0 24px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
@@ -10,11 +10,10 @@ html.mobile.map-on .stage { overflow-x: hidden; }   /* the map fills the window 
 
 /* The TV's remote UI gives way to the phone's. */
 html.mobile #touch-bar, html.mobile #map-menu, html.mobile #zoom-pick, html.mobile #track-kbd { display: none !important; }
-html.mobile #clock { font-size: 34px; top: 14px; right: 20px; letter-spacing: 3px; }
-html.mobile.map-on #clock { display: none; }
-html.mobile #api-error { top: 96px; left: 20px; font-size: 16px; letter-spacing: 2px; }
-html.mobile #wx-metar { left: 20px; top: 112px; font-size: 16px; letter-spacing: 2px; }
-html.mobile #atc-badge { right: 20px; bottom: calc(176px + var(--card-h, 0px)); }
+html.mobile #clock, html.mobile #clock-local { display: none !important; }
+html.mobile #api-error { top: calc(96px + var(--sat)); left: 20px; font-size: 16px; letter-spacing: 2px; }
+html.mobile #wx-metar { left: 20px; top: calc(112px + var(--sat)); font-size: 16px; letter-spacing: 2px; }
+html.mobile #atc-badge { right: 20px; bottom: calc(176px + var(--sab) + var(--card-h, 0px)); }
 
 /* Controls (all built by js/mobile.js). */
 #m-top, #m-msg, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-trkclose, #m-back, #m-kb { position: fixed; z-index: 7; filter: brightness(var(--k)); font-family: "Helvetica Neue", Arial, sans-serif; font-weight: 700; }
@@ -27,44 +26,57 @@ html.mobile.map-on .m-maponly { display: flex; }
 html.mobile.m-sheet #m-top, html.mobile.m-sheet #m-msg, html.mobile.m-sheet #m-zoom, html.mobile.m-sheet #m-fab, html.mobile.m-sheet #m-quick, html.mobile.m-sheet #m-tabs { display: none; }
 
 /* Search pill + settings */
-#m-top { left: 14px; right: 14px; top: 14px; gap: 10px; align-items: center; }
+#m-top { left: 14px; right: 14px; top: calc(14px + var(--sat)); gap: 10px; align-items: center; }
 #m-q { flex: 1; min-width: 0; height: 64px; padding: 0 28px; border-radius: 32px; border: 2px solid var(--dim); background: rgba(0, 0, 0, 0.9); color: var(--fg);
   font: 700 22px "Helvetica Neue", Arial, sans-serif; letter-spacing: 3px; outline: none; text-transform: uppercase; -webkit-user-select: text; user-select: text; }
 #m-q::placeholder, #m-kbin::placeholder { color: var(--dim); }
 #m-q:focus { border-color: var(--fg); }
 #m-gear { width: 64px; height: 64px; border-radius: 50%; }
-#m-msg { left: 30px; top: 84px; color: var(--dim); font-size: 16px; letter-spacing: 2px; }
+#m-msg { left: 30px; top: calc(84px + var(--sat)); color: var(--dim); font-size: 16px; letter-spacing: 2px; }
 
 /* Tabs */
-#m-tabs { left: 0; right: 0; bottom: 0; display: flex; padding-bottom: 12px; background: rgba(0, 0, 0, 0.94); border-top: 2px solid var(--dim); }
+#m-tabs { left: 0; right: 0; bottom: 0; display: flex; padding-bottom: calc(12px + var(--sab)); background: rgba(0, 0, 0, 0.94); border-top: 2px solid var(--dim); }
 #m-tabs button { flex: 1; height: 72px; border: 0; background: none; font-size: 17px; letter-spacing: 2px; }
 #m-tabs button.on { color: var(--fg); box-shadow: inset 0 3px 0 var(--fg); }
 
 /* Zoom + quick menu */
-#m-zoom { right: 14px; top: 100px; flex-direction: column; gap: 10px; }
+#m-zoom { right: 14px; top: calc(100px + var(--sat)); flex-direction: column; gap: 10px; }
 #m-zoom button { width: 60px; height: 60px; border-radius: 14px; }
-#m-fab { right: 14px; bottom: calc(100px + var(--card-h, 0px)); width: 64px; height: 64px; border-radius: 50%; }
-#m-quick { display: none; right: 14px; bottom: calc(176px + var(--card-h, 0px)); flex-direction: column; align-items: flex-end; gap: 10px; }
+#m-fab { right: 14px; bottom: calc(100px + var(--sab) + var(--card-h, 0px)); width: 64px; height: 64px; border-radius: 50%; }
+#m-quick { display: none; right: 14px; bottom: calc(176px + var(--sab) + var(--card-h, 0px)); flex-direction: column; align-items: flex-end; gap: 10px; }
 #m-quick button { display: flex; align-items: center; gap: 14px; height: 60px; padding: 0 18px 0 24px; border-radius: 30px; font-size: 17px; letter-spacing: 2px; white-space: nowrap; }
 #m-quick button.off { opacity: 0.4; }
 
 /* Tracked flight: the info panel is a card above the tabs, with a close button. */
-html.mobile #track-panel { left: 14px; right: 14px; top: auto; bottom: 96px; width: auto; padding: 16px 70px 16px 20px; background: #000;
+html.mobile #track-panel { left: 14px; right: 14px; top: auto; bottom: calc(96px + var(--sab)); width: auto; padding: 16px 70px 16px 20px; background: #000;
   border: 2px solid var(--dim); border-radius: 14px; font-size: 18px; letter-spacing: 2px; line-height: 1.5; }
-#m-trkclose { display: none; right: 24px; bottom: calc(96px + var(--card-h, 0px) - 62px); width: 50px; height: 50px; border-radius: 50%; }
+#m-trkclose { display: none; right: 24px; bottom: calc(96px + var(--sab) + var(--card-h, 0px) - 62px); width: 50px; height: 50px; border-radius: 50%; }
 
 /* Settings: a full-screen page. */
-html.mobile #settings { left: 0; top: 0; right: 0; bottom: 0; width: auto; transform: none; border-radius: 0; padding: 92px 14px 24px; overflow-y: auto; background: #000; letter-spacing: 2px; }
+html.mobile #settings { left: 0; top: 0; right: 0; bottom: 0; width: auto; transform: none; border-radius: 0; padding: calc(92px + var(--sat)) 14px 24px; overflow-y: auto; background: #000; letter-spacing: 2px; }
 html.mobile #settings .row { font-size: 22px; padding: 18px 16px; gap: 14px; }
-#m-back { display: none; left: 14px; top: 14px; width: 64px; height: 64px; border-radius: 50%; z-index: 9; }
+#m-back { display: none; left: 14px; top: calc(14px + var(--sat)); width: 64px; height: 64px; border-radius: 50%; z-index: 9; }
 
 /* Native keyboard: TRACK / HOME / AIRPORT text entry is a real input; the tile keyboard is hidden above. */
-#m-kb { display: none; left: 0; top: 0; right: 0; bottom: 0; z-index: 9; flex-direction: column; gap: 14px; padding: 92px 14px 14px; background: rgba(0, 0, 0, 0.98); }
-#m-kbback { position: absolute; left: 14px; top: 14px; width: 64px; height: 64px; border-radius: 50%; }
+#m-kb { display: none; left: 0; top: 0; right: 0; bottom: 0; z-index: 9; flex-direction: column; gap: 14px; padding: calc(92px + var(--sat)) 14px 14px; background: rgba(0, 0, 0, 0.98); }
+#m-kbback { position: absolute; left: 14px; top: calc(14px + var(--sat)); width: 64px; height: 64px; border-radius: 50%; }
 #m-kbmsg { min-height: 24px; padding: 0 8px; color: var(--dim); font-size: 18px; letter-spacing: 3px; }
 #m-kbin { height: 72px; padding: 0 24px; border-radius: 12px; border: 2px solid var(--fg); background: #000; color: var(--fg);
   font: 700 28px "Helvetica Neue", Arial, sans-serif; letter-spacing: 3px; outline: none; text-transform: uppercase; -webkit-user-select: text; user-select: text; }
 
-/* Alerts sit above the tabs. */
-html.mobile #alert { flex-wrap: wrap; white-space: normal; gap: 10px 20px; padding: 24px 16px 96px; }
-html.mobile #alert .info { flex-basis: 100%; order: 3; }
+/* Alerts: a notification banner sliding down from the top (swipe it up to dismiss). */
+html.mobile #alert { left: 10px; right: 10px; top: calc(10px + var(--sat)); bottom: auto; z-index: 8; flex-wrap: wrap; white-space: normal; gap: 6px 14px; padding: 16px 18px;
+  background: #000; border: 2px solid var(--dim); border-radius: 22px; animation: alert-down 0.4s ease-out; touch-action: none; }
+html.mobile #alert .title { font-size: 20px; letter-spacing: 4px; }
+html.mobile #alert .info { flex-basis: 100%; order: 3; font-size: 16px; letter-spacing: 2px; white-space: normal; }
+html.mobile #alert .btns { margin-left: auto; order: 2; }
+html.mobile #alert .btn { padding: 8px 18px; font-size: 16px; opacity: 1; border: 2px solid var(--dim); border-radius: 999px; }
+html.mobile #alert .btn.focus { border-color: var(--dim); color: inherit; }
+@keyframes alert-down { from { transform: translateY(-140%); opacity: 0; } }
+
+/* Launch screen: the name fits the narrow window and stays centred. */
+html.mobile #splash .name { font-size: 40px; letter-spacing: 10px; padding-left: 10px; text-align: center; white-space: nowrap; }
+html.mobile #splash svg { width: 80px; height: 112px; }
+
+/* Map gestures (js/mobile.js) need the touches: no browser scroll or zoom, except in the sheets. */
+html.mobile.map-on:not(.m-sheet) *:not(input) { touch-action: none; }

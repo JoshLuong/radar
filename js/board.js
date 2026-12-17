@@ -1100,6 +1100,8 @@
       },
       tracking: function () { return map ? map.tracking() : null; },
       stopTrack: function () { if (map && map.tracking()) map.trackStop(); },
+      pan: function (dx, dy) { if (map && mapOn) map.panBy(dx, dy); },
+      planeAt: function (x, y, r) { return map && mapOn ? map.planeAt(x, y, r) : null; },
       zoom: function (dir) { if (map) map.zoomTo(Math.max(0, Math.min(map.zoomLevels - 1, map.zoom() + dir))); },
       kbdText: function (t) { if (!kbd) return; kbd.text = t.slice(0, kbd.opts.max); kbd.msg = ""; renderKbd(); },   // a native input drives the TRACK/HOME/AIRPORT keyboard
       kbdEnter: function () { if (!kbd) return; var q = kbd.text.trim(); if (q) kbd.opts.enter(q); },

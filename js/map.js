@@ -144,6 +144,13 @@
     return [W / 2 + dl * 60 * k * PX_PER_NM, H / 2 - (lat - CENTER.lat) * 60 * PX_PER_NM];
   }
 
+  // screen px -> [lat, lon]: the inverse of project() (the phone's drag and tap).
+  function unproject(x, y) {
+    var k = ZOOM === 4 ? 1 : Math.cos(CENTER.lat * Math.PI / 180);
+    var lon = CENTER.lon + (x - W / 2) / (60 * k * PX_PER_NM);
+    return [Math.max(-85, Math.min(85, CENTER.lat - (y - H / 2) / (60 * PX_PER_NM))), ((lon + 540) % 360) - 180];
+  }
+
   // A line wholly outside the view (by its lon/lat box, worked out once): skip it.
   // Boxes wider than 90deg, or split by the wrap seam, are always drawn.
   function offScreen(l) {
@@ -1414,6 +1421,13 @@
         if (next) { pan.port = next; view(next.lat, next.lon, ZOOM); }
         return pan.port;
       },
+      // Phone gestures: drag the map by (dx, dy) px (stops tracking); the plane within r px of (x, y) as {hex, cs, query}, or null.
+      panBy: function (dx, dy) { if (pan) return; var ll = unproject(W / 2 - dx, H / 2 - dy); trackStop(); view(ll[0], ll[1], ZOOM); },
+      planeAt: function (x, y, r) {
+        var best = null, bd = r * r;
+        pickable(Date.now()).forEach(function (p) { var d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y); if (d <= bd) { bd = d; best = p; } });
+        return best ? { hex: best.a.hex, cs: best.a.cs || "", query: best.a.label || best.a.cs || best.a.hex.toUpperCase() } : null;
+      },
       panPort: function () { return pan && pan.port; },
       panPick: function () { var p = pan && pan.port; pan = null; if (p) this.setView(p.lat, p.lon, HOME_ZOOM); return p; },
       panCancel: function () { if (!pan) return; var b = pan.back; pan = null; view(b.lat, b.lon, b.zoom); },
@@ -1445,6 +1459,9 @@
     assert.ok(Math.abs((w1[0] - w0[0]) - 2 * 60 * PX_PER_NM) < 1e-6, "wraps across 180");
     setCenter(49.1947, -123.1792, 2);
     assert.ok(Math.abs(project(49.1947 + 150 / 60, -123.1792)[1] - BLEED_Y) < 1e-6, "region: 150nm north = the screen's top edge");
+    var rt = unproject.apply(null, project(48, -122.5)), rw = unproject.apply(null, project(0, 179.5));
+    assert.ok(Math.abs(rt[0] - 48) < 1e-6 && Math.abs(rt[1] + 122.5) < 1e-6, "unproject inverts project");
+    assert.ok(Math.abs(rw[1] - 179.5) < 1e-6, "unproject wraps like project");
     var P = [{ iata: "YVR", lat: 49.19, lon: -123.18, hub: true }, { iata: "SEA", lat: 47.45, lon: -122.31, hub: true },
              { iata: "YYC", lat: 51.13, lon: -114.01, hub: true }, { iata: "YYJ", lat: 48.65, lon: -123.43, hub: false },
              { iata: "YEG", lat: 53.31, lon: -113.58, hub: false }, { iata: "PDX", lat: 45.59, lon: -122.6, hub: false }];

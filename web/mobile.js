@@ -142,4 +142,86 @@
     else if ((hit = t.closest("#alert .btn"))) pick(hit, "#alert .btn", 37, 39, ev);
     sync();
   });
+  // Map gestures. While fingers are down the map canvases only move by CSS; the map is told once, when they lift
+  // (one redraw, one traffic fetch). Drag pans, pinch zooms a level or two, double-tap zooms in there, tap a plane tracks it.
+  var ptr = {}, g = null, lastTap = null;
+  var SKIP = "#m-top, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-trkclose, #m-back, #m-kb, #track-panel, #settings, #alert, #wx-metar";
+  var canvases = function () { return document.querySelectorAll("canvas.map"); };
+  function xform(t, origin) { [].forEach.call(canvases(), function (c) { c.style.transformOrigin = origin || "0 0"; c.style.transform = t; }); }
+  function pts() { return Object.keys(ptr).map(function (k) { return ptr[k]; }); }
+  function spread() { var p = pts(); return Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) || 1; }
+  function gestureOn(e) {
+    return !!ui() && root.classList.contains("map-on") && !root.classList.contains("m-sheet") && ui().view() === "map" && !(e.target.closest && e.target.closest(SKIP));
+  }
+  document.addEventListener("pointerdown", function (e) {
+    if (!gestureOn(e)) return;
+    var cv = canvases()[0];
+    if (!cv) return;
+    if (!g) { var r = cv.getBoundingClientRect(); g = { s: r.width / cv.offsetWidth, left: r.left, top: r.top, w: cv.offsetWidth, h: cv.offsetHeight, mode: "", ratio: 1 }; }
+    ptr[e.pointerId] = { x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY };
+    if (pts().length === 2 && g.mode !== "done") {
+      var p = pts();
+      g.mode = "pinch"; g.d0 = spread(); g.ratio = 1;
+      g.ox = ((p[0].x + p[1].x) / 2 - g.left) / g.s; g.oy = ((p[0].y + p[1].y) / 2 - g.top) / g.s;
+      xform("");
+    }
+  });
+  document.addEventListener("pointermove", function (e) {
+    var p = ptr[e.pointerId];
+    if (!p || !g || g.mode === "done") return;
+    p.x = e.clientX; p.y = e.clientY;
+    if (g.mode === "pinch") {
+      if (pts().length === 2) { g.ratio = Math.max(0.4, Math.min(3, spread() / g.d0)); xform("scale(" + g.ratio + ")", g.ox + "px " + g.oy + "px"); }
+      return;
+    }
+    var dx = p.x - p.x0, dy = p.y - p.y0;
+    if (g.mode !== "pan" && Math.hypot(dx, dy) < 10) return;   // a tap wobbles
+    g.mode = "pan"; g.dx = dx / g.s; g.dy = dy / g.s;
+    xform("translate(" + g.dx + "px," + g.dy + "px)");
+  });
+  function tap(p) {
+    var mx = (p.x - g.left) / g.s, my = (p.y - g.top) / g.s, hit = ui().planeAt(mx, my, 50), now = Date.now();
+    if (hit) {
+      lastTap = null; setQuick(false); msg.textContent = "";
+      ui().track(hit.query, function (m) { msg.textContent = m; sync(); });
+    } else if (lastTap && now - lastTap.t < 350 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 40) {
+      lastTap = null; ui().pan(g.w / 2 - mx, g.h / 2 - my); ui().zoom(-1);
+    } else lastTap = { t: now, x: p.x, y: p.y };
+    sync();
+  }
+  function lift(e) {
+    var p = ptr[e.pointerId];
+    if (!p || !g) return;
+    delete ptr[e.pointerId];
+    var ok = e.type !== "pointercancel", r = g.ratio;
+    if (g.mode === "pinch") {
+      xform(""); g.mode = "done";
+      var lv = r >= 2.7 ? 2 : r >= 1.35 ? 1 : r <= 0.37 ? -2 : r <= 0.74 ? -1 : 0;   // fingers apart = closer
+      if (ok && lv) ui().zoom(-lv);
+    } else if (g.mode === "pan") {
+      xform(""); g.mode = "done";
+      if (ok) ui().pan(g.dx, g.dy);
+    } else if (g.mode === "" && ok) tap(p);
+    if (!pts().length) g = null;
+    sync();
+  }
+  document.addEventListener("pointerup", lift);
+  document.addEventListener("pointercancel", lift);
+
+  // Swipe the alert banner up to dismiss it (the DISMISS button, which also mutes that aircraft).
+  var swipe = null;
+  document.addEventListener("pointerdown", function (e) { var a = e.target.closest && e.target.closest("#alert"); if (a) swipe = { el: a, y: e.clientY, d: 0 }; });
+  document.addEventListener("pointermove", function (e) {
+    if (!swipe) return;
+    swipe.d = Math.min(0, e.clientY - swipe.y);
+    swipe.el.style.transform = swipe.d ? "translateY(" + swipe.d / (parseFloat(root.style.zoom) || 1) + "px)" : "";
+  });
+  function endSwipe() {
+    if (!swipe) return;
+    var s = swipe; swipe = null;
+    s.el.style.transform = "";
+    if (s.d < -40) press(10009);
+  }
+  document.addEventListener("pointerup", endSwipe);
+  document.addEventListener("pointercancel", endSwipe);
 })();
