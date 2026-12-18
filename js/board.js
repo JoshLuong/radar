@@ -1132,7 +1132,9 @@
     function turnPage(d) {   // to the previous (-1) / next (1) page of this board
       var n = pageCount();
       if (n < 2 || mapOn) return;
-      page[mode] = (Math.min(page[mode], n - 1) + d + n) % n;
+      var cur = Math.min(page[mode], n - 1);
+      if ((d > 0 && cur === n - 1) || (d < 0 && cur === 0)) { refresh(d); restartCycle(); return; }   // past the last (or before the first) page: the other board, as the cycle does
+      page[mode] = cur + d;
       restartCycle(); render(mode);   // the new page's minute starts before its bar is drawn
     }
     function flushTap() { if (tap) { clearTimeout(tap.t); var c = tap.code; tap = null; turnPage(c === 37 ? -1 : 1); } }
