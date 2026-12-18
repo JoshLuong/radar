@@ -678,6 +678,7 @@
 
   var yvrNos = {};      // today's YVR flight numbers from the last board fetch (the map uses them too)
   var boardCodes = {}, codeAt = {};  // aircraft hex -> flight number as shown on the board, and when
+  try { var bc = JSON.parse(window.localStorage.getItem("boardCodes")) || {}; if (bc.ap === active.iata) { boardCodes = bc.codes || {}; codeAt = bc.at || {}; } } catch (e) {}   // kept across reloads
   // Schedule rows [dep, arr] for the active airport: yvr.ca at home, else
   // AeroDataBox (cached; empty when unavailable, so the board runs on live data).
   function scheduleRows(ap) {
@@ -712,6 +713,7 @@
         var t = Date.now();   // a plane keeps the board's number after it leaves the board's range (the map labels it)
         Object.keys(codeAt).forEach(function (h) { if (t - codeAt[h] > SEEN_KEEP_MS) { delete codeAt[h]; delete boardCodes[h]; } });
         [].concat.apply([], dp.concat(ap2)).forEach(function (r) { if (r._hex) { boardCodes[r._hex] = r.flightNo; codeAt[r._hex] = t; } });
+        try { window.localStorage.setItem("boardCodes", JSON.stringify({ ap: ap.iata, codes: boardCodes, at: codeAt })); } catch (e) {}
         return board;
       });
   }
@@ -945,6 +947,48 @@
     }
     return next();
   }
+  // Where a flight should be `ago` ms after its departure time, at a typical 450 kt along the great circle a -> b (clamped to the ends).
+  function alongRoute(a, b, ago) {
+    var R = Math.PI / 180, p1 = a.lat * R, l1 = a.lon * R, p2 = b.lat * R, l2 = b.lon * R;
+    var d = 2 * Math.asin(Math.sqrt(Math.pow(Math.sin((p2 - p1) / 2), 2) + Math.cos(p1) * Math.cos(p2) * Math.pow(Math.sin((l2 - l1) / 2), 2)));
+    var f = d ? Math.max(0, Math.min(1, (ago / 3600000) * 450 / (d * 3440))) : 0;   // 3440 nm: the earth's radius
+    if (!d) return { lat: a.lat, lon: a.lon };
+    var A = Math.sin((1 - f) * d) / Math.sin(d), B = Math.sin(f * d) / Math.sin(d);
+    var x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2), y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2), z = A * Math.sin(p1) + B * Math.sin(p2);
+    return { lat: Math.atan2(z, Math.sqrt(x * x + y * y)) / R, lon: Math.atan2(y, x) / R };
+  }
+  // A flight number whose plane flies under another code (EI126 as EIN1MN), found from its schedule row: that airline's
+  // planes where it should be now (and at its departure airport, if it's late leaving) whose route is this flight's.
+  function routeSearch(q, storage) {
+    var held = heldSchedules(storage), leg = null, m = IATA_FLIGHT.exec(q);
+    Object.keys(held).some(function (ap) {
+      var rec = held[ap] || {}, now = ap === active.iata ? localNowMs() : rec.offsetMin != null ? Date.now() + rec.offsetMin * 60000 : null;
+      var d = (rec.dep || []).filter(function (r) { return r.flightNo === q && r.code; })[0], a = !d && (rec.arr || []).filter(function (r) { return r.flightNo === q && r.code; })[0];
+      if (d) leg = { from: ap, to: d.code, ago: now != null && d._sched ? now - naiveMs(d._sched) : 0 };
+      else if (a) leg = { from: a.code, to: ap, left: now != null && a._sched ? naiveMs(a._sched) - now : null };
+      return !!leg;
+    });
+    var P = window.FLIGHT_PORTS || [], port = function (c) { var p = P.filter(function (x) { return x[0] === c; })[0]; return p ? { lat: p[2], lon: p[3] } : null; };
+    var a = leg && port(leg.from), b = leg && port(leg.to);
+    if (!m || !a || !b) return Promise.resolve(null);
+    return icaoOf(m[1]).then(function (icao) {
+      if (!icao) return null;
+      var total = nmBetween(a, b), ago = leg.left != null ? Math.max(0, total / 450 * 3600000 - leg.left) : Math.max(0, leg.ago);
+      var spots = [alongRoute(a, b, ago)];
+      if (nmBetween(spots[0], a) > 150) spots.push(a);   // still at the gate, or just left: around its airport too
+      var look = function (i) {
+        if (i >= spots.length) return Promise.resolve(null);
+        return aroundAc(spots[i], MAX_NM).then(function (ac) {
+          var mine = ac.filter(function (x) { return (x.flight || "").trim().indexOf(icao) === 0 && x.lat != null; });
+          return Promise.all(mine.map(function (x) { return lookupRoute((x.flight || "").trim()).then(function (r) { return r && r.origin === leg.from && r.dest === leg.to ? x : null; }); }));
+        }).then(function (hits) {
+          var x = hits && hits.filter(Boolean)[0];
+          return x ? { hex: x.hex, cs: (x.flight || "").trim(), query: q } : look(i + 1);
+        }, function () { return look(i + 1); });
+      };
+      return look(0);
+    });
+  }
   // -> Promise<{hex, cs, query} | null>. Free first: callsigns, then registration. Last,
   // for a flight number whose callsign can't be guessed (AC8151 is Jazz, JZA8151):
   // AeroDataBox by number (2 units), its times kept for the tracker.
@@ -962,6 +1006,9 @@
       .concat(Object.keys(routeCache).filter(function (c) { return schedNo(routeCache[c]) === q; }).map(function (c) { return ["callsign", c]; }));
     return trackCandidates(q, st).then(function (cands) {
       return firstLive(known.concat(cands.map(function (c) { return ["callsign", c]; })).concat(regForms(q).map(function (r) { return ["registration", r]; })));
+    }).then(function (hit) {
+      if ((hit && hit.error === undefined) || !IATA_FLIGHT.test(q)) return hit;
+      return routeSearch(q, st).then(function (h) { return h || hit; }, function () { return hit; });
     }).then(function (hit) {
       if ((hit && hit.error === undefined) || !IATA_FLIGHT.test(q) || !window.FlightSchedule) return out(hit);
       return window.FlightSchedule.flightLegs(q, null, null, "number").then(function (l) {
@@ -1132,6 +1179,9 @@
     assert.strictEqual(schedNo({ iata: "EI1MN", origin: "XXA", dest: "DUB" }), "EI126", "map, tracker and search name it as the board does");
     assert.strictEqual(schedNo({ iata: "AC800", origin: "XXA", dest: "DUB" }), "", "a real flight number stays as it is");
     delete heldRows.XXA; schedIdx = null;
+    var yyz = { lat: 43.68, lon: -79.63 }, dub = { lat: 53.42, lon: -6.27 }, hr = alongRoute(yyz, dub, 3600000);
+    assert.ok(Math.abs(nmBetween(hr, yyz) - 450) < 30, "an hour out: ~450 nm along: " + nmBetween(hr, yyz));
+    assert.ok(nmBetween(alongRoute(yyz, dub, 0), yyz) < 1 && nmBetween(alongRoute(yyz, dub, 99 * 3600000), dub) < 1, "clamped to the ends");
 
     // Busy: 20 flights within 10 minutes of now pages the board, first page from 10 minutes back; quiet stays one page.
     var rush = []; for (var z = 0; z < 40; z++) rush.push({ flightNo: "R" + z, status: "ON TIME", _sched: iso(-12 + z) });
