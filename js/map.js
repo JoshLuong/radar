@@ -173,12 +173,15 @@
     return hi[0] < 0 || lo[0] > W || lo[1] < 0 || hi[1] > H;
   }
 
-  // Is there water (a coast or lake line) in the box {west, south, east, north}? Ships are only asked for where there is.
+  // Is there water a big ship sails (a coast, or a Great Lakes shore) in the box {west, south, east, north}? Ships are only asked for
+  // where there is: the map keeps only ferries, cruise ships and 150 m+ cargo/tankers, and no other lake carries those.
   // True when no coastline data has loaded.
+  var SHIP_LAKES = { west: -93, south: 41, east: -74, north: 49.5 };   // Superior to the St. Lawrence: lakers and ocean freighters
   function waterIn(b) {
     var w = typeof window !== "undefined" ? window : {}, land = w.FLIGHT_LAND || {}, geo = w.FLIGHT_GEO || {}, world = w.FLIGHT_WORLD || {};
-    var sets = [land.coast, land.lakes, geo.coast, world.c50].filter(function (x) { return x && x.length; });
-    if (!sets.length) return true;
+    var lakes = b.east >= SHIP_LAKES.west && b.west <= SHIP_LAKES.east && b.north >= SHIP_LAKES.south && b.south <= SHIP_LAKES.north ? land.lakes : null;
+    var sets = [land.coast, lakes, geo.coast, world.c50].filter(function (x) { return x && x.length; });
+    if (![land.coast, land.lakes, geo.coast, world.c50].some(function (x) { return x && x.length; })) return true;
     return sets.some(function (lines) {
       return lines.some(function (l) {
         var bb = lineBox(l);
@@ -1197,7 +1200,8 @@
     var atCb = null;   // atAirport(cb): cb(field, label) when the tracked plane is at another airport
     var trk = null, sch = null, trkTimer = null, slide = null, slideTimer = null;
     var panel = document.createElement("div");
-    panel.id = "track-panel"; document.body.appendChild(panel);
+    var panelBody = document.createElement("div");   // the text; the phone adds its share and close buttons beside it, in the card
+    panel.id = "track-panel"; panel.appendChild(panelBody); document.body.appendChild(panel);
     function emOf(f) { return (f && window.FlightAlerts && window.FlightAlerts.emergencyTitle(f)) || null; }
     function localClock(ms) { return window.FlightAPI.clockOf(window.FlightAPI.nowMs() - (Date.now() - ms)); }   // a real moment on the airport's clock
     function checkOrigin() {   // the route didn't start where OpenSky saw it take off: from there instead; its destination still stands
@@ -1334,7 +1338,7 @@
     }
     function paint(lines) {
       var html = lines.map(function (l, i) { return "<div" + (i ? "" : ' class="big"') + ">" + l.replace(/&/g, "").replace(/<(?!\/?small>)/g, "") + "</div>"; }).join("");
-      if (panel.innerHTML !== html) panel.innerHTML = html;   // redrawn every frame (radio state), touched only on change
+      if (panelBody.innerHTML !== html) panelBody.innerHTML = html;   // redrawn every frame (radio state), touched only on change
     }
     function renderPanel() {
       renderMetar();
@@ -1545,6 +1549,9 @@
     assert.strictEqual(waterIn(box), true, "a shore inside the view");
     assert.strictEqual(waterIn({ west: -105, south: 39, east: -104, north: 40 }), false, "inland: no water, no ships to ask for");
     assert.strictEqual(waterIn({ west: -79.45, south: 43.0, east: -79.0, north: 43.6 }), true, "a segment crossing the view's edge counts");
+    global.window = { FLIGHT_LAND: { coast: [[[0, 0], [0.1, 0.1]]], lakes: [[[6.2, 46.3], [6.8, 46.5]], [[-79.6, 43.5], [-79.2, 43.7]]] } };
+    assert.strictEqual(waterIn({ west: 6, south: 46, east: 7, north: 47 }), false, "Lake Geneva: no big ships, no call");
+    assert.strictEqual(waterIn({ west: -80, south: 43, east: -79, north: 44 }), true, "Lake Ontario: lakers and freighters");
     delete global.window;
 
     // Zoom + wrap: at world zoom 1deg of lon = 1deg of lat on screen; the far side of the antimeridian lands beside the centre.

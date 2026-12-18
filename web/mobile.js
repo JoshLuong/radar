@@ -127,7 +127,7 @@
   fab.addEventListener("click", function () { setQuick(!quickOn); });
 
   // Stop tracking, settings back, and the native keyboard sheet (TRACK/HOME/AIRPORT text).
-  document.addEventListener("click", function (e) { if (e.target.closest && e.target.closest("#track-panel") && ui()) ui().recenter(); });   // the card: back to following the flight
+  document.addEventListener("click", function (e) { if (e.target.closest && e.target.closest("#track-panel") && !e.target.closest("button") && ui()) ui().recenter(); });   // the card: back to following the flight
   var trkClose = mk("button", "m-trkclose", "", ICON.close);
   trkClose.addEventListener("click", function () { if (ui()) ui().stopTrack(); sync(); });
   var share = mk("button", "m-share", "", ICON.share);
@@ -158,6 +158,8 @@
     root.classList.toggle("m-sheet", st || kbd);
     root.classList.toggle("trk", trk);
     [].forEach.call(tabs.children, function (b) { b.classList.toggle("on", b.dataset.v === v); });
+    var card = $("track-panel");
+    if (card && trkClose.parentNode !== card) { card.appendChild(share); card.appendChild(trkClose); }   // in the card: they go with it (another view, another page)
     trkClose.style.display = share.style.display = trk && !st && !kbd ? "block" : "none";
     var pg = u.pager();
     pager.style.display = pg && v !== "map" && !st && !kbd ? "flex" : "none";

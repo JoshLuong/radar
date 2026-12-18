@@ -82,8 +82,10 @@ html.mobile #mode-title .pgbar { display: none; }   /* the TV's page bar; the ph
 /* Tracked flight: the info panel is a card above the tabs, with a close button. */
 html.mobile #track-panel { left: 14px; right: 14px; top: auto; bottom: calc(96px + var(--sab)); width: auto; padding: 16px 130px 16px 20px; background: #000;
   border: 2px solid var(--dim); border-radius: 14px; font-size: 18px; letter-spacing: 2px; line-height: 1.5; }
-#m-trkclose { display: none; right: 26px; bottom: calc(96px + var(--sab) + var(--card-h, 0px) - 62px); width: 50px; height: 50px; border-radius: 50%; }
-#m-share { display: none; right: 86px; bottom: calc(96px + var(--sab) + var(--card-h, 0px) - 62px); width: 50px; height: 50px; border-radius: 50%; }
+#track-panel #m-trkclose, #track-panel #m-share { position: absolute; top: 12px; width: 50px; height: 50px; border-radius: 50%; }   /* in the card's top right */
+#track-panel #m-trkclose { right: 12px; }
+#track-panel #m-share { right: 72px; }
+#m-trkclose, #m-share { display: none; }
 
 /* Settings: a full-screen page. */
 html.mobile #settings { left: 0; top: 0; right: 0; bottom: 0; width: auto; transform: none; border-radius: 0; padding: calc(92px + var(--sat)) 14px 24px; overflow-y: auto; background: #000; letter-spacing: 2px; }

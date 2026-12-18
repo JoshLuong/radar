@@ -79,7 +79,7 @@ Every API below is free or on a free plan. "Via function" means the web build ca
 | yvr.ca | YVR's schedule on the TV and `localhost` | blocks cloud servers, so the web build uses AeroDataBox instead |
 | AeroDataBox (RapidAPI) | schedules for every other airport (and YVR on the web), a flight's times and legs by number or callsign, the "scheduled, not airborne" card | 400 units/month, 2 per call, shared; the web build goes through a shared cache (below) |
 | OpenSky | the path a tracked flight has flown | anonymous credits per day; via function |
-| Pelyr | ships (AIS) on the map, only asked for when the view has a coast or lake | free plan, 2 requests/min per account; via function |
+| Pelyr | ships (AIS) on the map, only asked for when the view has a coast or a Great Lakes shore (no other lake carries the big ships it shows) | free plan, 2 requests/min per account; via function |
 | Open-Meteo | sky/cloud and daylight for auto brightness (TV), wind grid, weather code for the overhead alert | no key |
 | aviationweather.gov | METAR line on the map | no key; via function |
 | GeoMet (Environment Canada), RainViewer | weather radar and cloud layers | no key |
