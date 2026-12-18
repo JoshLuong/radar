@@ -507,7 +507,9 @@
     //  within CODESHARE_MS (Jazz "QK320" for Air Canada "AC8320"), 6 registration callsign: that carrier's row nearest now.
     var CODESHARE_MS = 30 * 60000, NEAR_MS = 90 * 60000;
     function candidates(lr) {
-      var settled = function (y) { return lr._roll ? lr.phase === "DEPARTING" && /^DEPART/.test(y.status) : lr.phase !== "ARRIVED" && /^ARRIV/.test(y.status); };   // the schedule says that leg is done
+      var settled = function (y) {   // the schedule says that leg is done. Its DEPARTED is off the gate: a plane taxiing out still takes a recent one
+        return lr._roll ? lr.phase === "DEPARTING" && /^DEPART/.test(y.status) && !(Math.abs(naiveMs(y._sched || "") - nowMs) < NEAR_MS) : lr.phase !== "ARRIVED" && /^ARRIV/.test(y.status);
+      };
       var out = [], add = function (y, k) { if (y && y.flightNo && !settled(y)) out.push({ y: y, k: k }); };
       add(lr.cs && yvrByCs[lr.cs], 0);
       add(yvrByNo[lr.iata], 1);
@@ -518,7 +520,7 @@
         if (!r.flightNo) return;
         var same = !!al && r.flightNo.indexOf(al) === 0, t = r._sched ? naiveMs(r._sched) : NaN, dt = t === t ? Math.abs(t - nowMs) / 1e9 : 0.5;   // untimed: after any timed one
         if (num && r.flightNo !== lr.iata && r.flightNo.slice(-num.length) === num && /\D/.test(r.flightNo.slice(0, -num.length) || " ")
-            && (!al || same || (lr.place && r.code === lr.place))) add(r, 3 + dt);
+            && (!al || same || (lr.place ? r.code === lr.place : Math.abs(t - nowMs) < CODESHARE_MS))) add(r, 3 + dt);   // Jazz "QK840" for "AC8840", route unknown: near its time
         if (lr.place && r.code === lr.place && t === t) {
           var waiting = t < nowMs && !/^(DEPART|ARRIV|CANCEL)/.test(r.status);
           if (same && Math.abs(t - nowMs) < (waiting ? LATE_MS : NEAR_MS)) add(r, 4 + dt);
@@ -609,13 +611,13 @@
   // A very busy airport (more than a page of flights between PAGE_BACK_MS ago and BUSY_AHEAD_MS ahead), or one with more delayed flights
   // than a page leaves room for, gets time slots of `n` rows: every delayed flight, then up to MAX_PAGES of what's
   // next (a delayed-free board starts PAGE_BACK_MS back). The board flips through them.
-  var BUSY_AHEAD_MS = 30 * 60000, PAGE_BACK_MS = 10 * 60000, MAX_PAGES = 3;
-  function pagesOf(live, yvr, n, nowMs) {
+  var BUSY_AHEAD_MS = 30 * 60000, PAGE_BACK_MS = 10 * 60000, MAX_PAGES = 3, PAGED_KEEP_MS = 10 * 60000, pagedAt = {};
+  function pagesOf(live, yvr, n, nowMs, keep) {   // keep: paged a moment ago; one plane more or less doesn't fold it back
     var delayed = yvr.filter(function (r) { return isLate(r, nowMs); }).length;
     var all = mergeColumn(live, yvr, n * MAX_PAGES + delayed, nowMs, { back: PAGE_BACK_MS });
     var near = all.filter(function (r) { return r._ms >= nowMs - PAGE_BACK_MS && r._ms <= nowMs + BUSY_AHEAD_MS; }).length;   // one page can't hold the next half hour
     var late = all.filter(function (r) { return lateNow(r, nowMs); }).length;
-    if (near <= n && late <= n - UPCOMING_MIN) return [mergeColumn(live, yvr, n, nowMs)];
+    if (!keep && near <= n && late <= n - UPCOMING_MIN) return [mergeColumn(live, yvr, n, nowMs)];
     var pages = [];
     for (var i = 0; i < all.length; i += n) pages.push(all.slice(i, i + n));
     if (pages.length > 1 && pages[pages.length - 1].length < 3) pages.pop();   // a stub of a page isn't worth a flip
@@ -762,7 +764,10 @@
         heldRows[ap.iata] = { dep: depYvr, arr: arrYvr };   // the tracker reads YVR's (not in localStorage) from here
         yvrNos = Object.assign({}, dn, an);
         var live = res[2] ? classify(res[2], dn, an, ap.iata, nowMs) : { dep: [], arr: [] };
-        var dp = pagesOf(live.dep, depYvr, c.rows, nowMs), ap2 = pagesOf(live.arr, arrYvr, c.rows, nowMs);
+        var kept = function (k) { return Date.now() - (pagedAt[ap.iata + k] || 0) < PAGED_KEEP_MS; };
+        var dp = pagesOf(live.dep, depYvr, c.rows, nowMs, kept("dep")), ap2 = pagesOf(live.arr, arrYvr, c.rows, nowMs, kept("arr"));
+        if (dp.length > 1) pagedAt[ap.iata + "dep"] = Date.now();
+        if (ap2.length > 1) pagedAt[ap.iata + "arr"] = Date.now();
         saveSeen();
         var board = { departures: dp[0], arrivals: ap2[0], depPages: dp, arrPages: ap2 };
         var t = Date.now();   // a plane keeps the board's number after it leaves the board's range (the map labels it)
@@ -1569,6 +1574,16 @@
       .filter(function (r) { return r._hex === "g2"; })[0].time, "", "an airborne plane doesn't take a row that already landed");
     var hub = []; for (var hb = 0; hb < 24; hb++) hub.push({ flightNo: "H" + hb, status: "ON TIME", _sched: iso(-8 + hb * 2) });
     assert.ok(pagesOf([], hub, 10, NOW).length > 1, "a 10-row page covering under half an hour: paged");
+    var taxi = function (no, hex) { return { iata: no, flightNo: no, phase: "DEPARTING", alt: " 9KT", _roll: { gs: 9, phase: "DEPARTING" }, hex: hex }; };
+    assert.strictEqual(mergeColumn([taxi("AC1048", "t1")], [{ flightNo: "AC1048", time: "09:24", status: "DEPARTED", dir: "dep", _sched: iso(-20) }], 10, NOW)
+      .filter(function (r) { return r._hex === "t1"; })[0].time, "09:24", "off the gate 20 min ago, still taxiing: its row");
+    assert.strictEqual(mergeColumn([taxi("AC1048", "t2")], [{ flightNo: "AC1048", time: "05:00", status: "DEPARTED", dir: "dep", _sched: iso(-240) }], 10, NOW)
+      .filter(function (r) { return r._hex === "t2"; })[0].time, "", "a row that left hours ago isn't this taxi");
+    assert.strictEqual(mergeColumn([taxi("QK840", "t3")], [{ flightNo: "AC8840", callSign: "ACA8840", time: "09:35", status: "BOARDING", dir: "dep", _sched: iso(-9) }], 10, NOW)
+      .filter(function (r) { return r._hex === "t3"; })[0].flightNo, "AC8840", "Jazz QK840 is Air Canada's AC8840");
+    var calm = hub.filter(function (r, k) { return k % 3 === 0; });
+    assert.strictEqual(pagesOf([], calm, 10, NOW).length, 1);
+    assert.ok(pagesOf([], hub, 10, NOW, true).length > 1 && pagesOf([], hub.slice(0, 15), 10, NOW, true).length > 1, "paged a moment ago: stays paged");
     // Position decides what a found callsign means.
     var here = { lat: 53.42, lon: -6.27 }, due = [{ flightNo: "EI1", callSign: "EIN1", status: "ON TIME", _sched: iso(-30) }];
     var at = function (lat, lon, alt) { return { EIN1: { lat: lat, lon: lon, alt_baro: alt } }; };
