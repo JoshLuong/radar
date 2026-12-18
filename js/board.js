@@ -340,13 +340,19 @@
     var A = window.FlightAPI, room = A.roomNowMs();
     el.textContent = hhmm(room);
     if (!sub) return;
+    var lt = document.querySelector("#mode-title .lt");
+    if (lt) localClock(lt);
     if (A.isHome()) { sub.style.display = "none"; return; }
-    var local = A.nowMs(), off = Math.round((local - Date.now()) / 60000);
-    var tz = (window.FLIGHT_PORT_TZ || {})[A.airport().iata];
-    var day = Math.floor(local / 86400000) - Math.floor(room / 86400000);   // its date against Vancouver's
-    sub.textContent = hhmm(local) + " " + (tz ? zoneName(tz, Date.now(), off) : utcLabel(off));
-    if (day) { var d = document.createElement("sup"); d.textContent = day > 0 ? "+" + day : "\u2212" + -day; sub.appendChild(d); }
+    localClock(sub);
     sub.style.display = "";
+  }
+  // The airport's own time into `el`: "02:27 EST", "+1" when its date is ahead of Vancouver's.
+  function localClock(el) {
+    var A = window.FlightAPI, room = A.roomNowMs(), local = A.nowMs(), off = Math.round((local - Date.now()) / 60000);
+    var tz = (window.FLIGHT_PORT_TZ || {})[A.airport().iata];
+    var day = Math.floor(local / 86400000) - Math.floor(room / 86400000);
+    el.textContent = hhmm(local) + " " + (tz ? zoneName(tz, Date.now(), off) : utcLabel(off));
+    if (day) { var d = document.createElement("sup"); d.textContent = day > 0 ? "+" + day : "\u2212" + -day; el.appendChild(d); }
   }
 
   // SETTINGS > AIRPORT: airports matching typed text, best first: code, then city
@@ -489,6 +495,7 @@
         pg.className = "pg"; pg.textContent = " (" + (Math.min(page[mode], ps.length - 1) + 1) + "/" + ps.length + ")";
         titleEl.appendChild(pg);
       }
+      if (!window.FlightAPI.isHome()) { var lt = document.createElement("div"); lt.className = "lt"; localClock(lt); titleEl.appendChild(lt); }   // away from home: its local time under the title
       flip(mode === 0 ? last.departures : last.arrivals);
     }
     var loading = false;
@@ -1018,11 +1025,11 @@
     function renderAlert() {
       if (!alertEl) { alertEl = document.createElement("div"); alertEl.id = "alert"; document.body.appendChild(alertEl); }
       var a = alertNow, spot = a.kind === "spotter", alt = a.alt ? Math.round(a.alt).toLocaleString("en-US") + "FT" : "";
-      var info = (spot ? [alt && "AT " + alt, a.type, a.cs !== a.title ? a.cs : ""]
+      var info = a.kind === "airport" ? a.info : (spot ? [alt && "AT " + alt, a.type, a.cs !== a.title ? a.cs : ""]
                        : [a.who, a.cs || a.reg, a.kind === "rare" ? a.type : "", alt, farEmergency(a) ? nearPort(a) : fromAirport(a)]).filter(Boolean).join("  \u00b7  ");
       alertEl.className = a.kind;
       alertEl.innerHTML = '<div class="title">' + (spot ? spotTitle(a) : a.title).replace(/[<&]/g, "") + '</div><div class="info">' + info.replace(/[<&]/g, "") + '</div><div class="btns">' +
-        ["TRACK", "DISMISS"].map(function (b, i) { return '<span class="btn' + (i === alertFocus ? " focus" : "") + '">' + b + "</span>"; }).join("") + "</div>";
+        (a.kind === "airport" ? ["SHOW BOARD", "NO"] : ["TRACK", "DISMISS"]).map(function (b, i) { return '<span class="btn' + (i === alertFocus ? " focus" : "") + '">' + b + "</span>"; }).join("") + "</div>";
       alertEl.style.display = "flex";
     }
     function dismissAlert() {
@@ -1045,6 +1052,7 @@
       var a = alertNow;
       if (alertFocus === 1) { muteAlert(); return true; }
       dismissAlert();
+      if (a.kind === "airport") { if (alertFocus === 0) selectAirport(a.port); return true; }   // the board follows; tracking goes on
       if (alertFocus === 0 && map) {
         if (!mapOn) { setMap(true); restartCycle(); }
         map.track({ hex: a.hex, cs: a.cs, query: a.cs || a.reg || a.hex.toUpperCase(),
@@ -1054,6 +1062,10 @@
       return true;
     }
     if (window.FlightAlerts) window.FlightAlerts.start(showAlert);
+    if (map) map.atAirport(function (p, label) {   // the tracked flight is at another airport: ask before switching the board to it
+      var port = (window.FlightPorts ? window.FlightPorts() : []).filter(function (x) { return x.iata === p.iata; })[0] || p;
+      showAlert({ kind: "airport", hex: "", title: (label || "FLIGHT") + " AT " + p.iata, info: String(port.city || p.city || "").toUpperCase() + "  \u00b7  SHOW ITS BOARD?", port: port });
+    });
 
     var PAN_DIRS = { 37: "left", 38: "up", 39: "right", 40: "down" };
     function menuKey(code) {   // -> true if the menu took the key
@@ -1162,6 +1174,9 @@
       tracking: function () { return map ? map.tracking() : null; },
       stopTrack: function () { if (map && map.tracking()) map.trackStop(); },
       pan: function (dx, dy) { if (map && mapOn) map.panBy(dx, dy); },
+      recenter: function () { if (map && mapOn) map.recenter(); },          // back to following the tracked flight
+      trackedHex: function () { return map ? map.trackedHex() : null; },
+      coverBottom: function (px) { if (map) map.coverBottom(px); },          // map px the phone's card and tabs hide
       findAirports: function (q) { return findPorts(q, withSchedule(window.FlightPorts ? window.FlightPorts() : []), 5); },
       goAirport: function (p) {   // the search box: show this airport's board and its local map
         if (!map) return;

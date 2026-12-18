@@ -2,7 +2,7 @@
 // Serves dist/web and proxy.js (keys from .env: PELYR_KEY, ADB_KEY) on :8080.
 import http from "http"; import fs from "fs"; import path from "path"; import os from "os";
 import proxy from "./proxy.js";
-const env = Object.fromEntries((fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "").split("\n").map((l) => l.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/)).filter(Boolean).map((m) => [m[1], m[2]]));
+const env = Object.fromEntries((fs.existsSync(".env") ? fs.readFileSync(".env", "utf8") : "").split("\n").map((l) => l.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/)).filter(Boolean).map((m) => [m[1], m[2]]));
 const root = path.resolve("dist/web"), PORT = 8080;
 const cacheFile = path.join(os.tmpdir(), "radar-adb-cache.json");   // survives restarts, so testing doesn't re-buy schedules
 const db = fs.existsSync(cacheFile) ? JSON.parse(fs.readFileSync(cacheFile, "utf8")) : {};

@@ -53,6 +53,8 @@ body { overflow: visible; }   /* clip at the screen only: the drift moves body, 
   color: var(--fg); margin-bottom: 34px; text-transform: uppercase;
 }
 #mode-title .pg { color: var(--dim); }   /* page of a busy board, like the clock */
+#mode-title .lt { color: var(--dim); font-size: 34px; font-weight: 700; letter-spacing: 8px; margin-top: 6px; }   /* the airport's local time, like the clock */
+#mode-title .lt sup { font-size: 16px; margin-left: 4px; letter-spacing: 2px; }
 .frame { display: flex; flex-direction: column; align-items: flex-start; position: relative; z-index: 1; }   /* centred block, title on the board's left edge */
 /* Full-screen map page; inside .stage so the OLED blackout fades it too. */
 .map { display: none; position: fixed; left: -16px; top: -8px; width: calc(var(--screen-w, 1920px) + 32px); height: calc(var(--screen-h, 1080px) + 16px); z-index: 0; }   /* map.js BLEED_X/Y */

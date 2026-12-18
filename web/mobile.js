@@ -127,6 +127,7 @@
   fab.addEventListener("click", function () { setQuick(!quickOn); });
 
   // Stop tracking, settings back, and the native keyboard sheet (TRACK/HOME/AIRPORT text).
+  document.addEventListener("click", function (e) { if (e.target.closest && e.target.closest("#track-panel") && ui()) ui().recenter(); });   // the card: back to following the flight
   var trkClose = mk("button", "m-trkclose", "", ICON.close);
   trkClose.addEventListener("click", function () { if (ui()) ui().stopTrack(); sync(); });
   var share = mk("button", "m-share", "", ICON.share);
@@ -169,8 +170,9 @@
       if (!kbWas) { kbin.value = ""; kbin.maxLength = u.kbdMax() || 24; kbin.focus(); }   // focus works inside the tap that opened it
     } else if (kbWas) kbin.blur();
     kbWas = kbd;
-    var panel = $("track-panel");
-    root.style.setProperty("--card-h", (trk && panel ? panel.offsetHeight : 0) + "px");
+    var panel = $("track-panel"), cardH = trk && panel ? panel.offsetHeight : 0;
+    root.style.setProperty("--card-h", cardH + "px");
+    u.coverBottom(trk ? cardH + 96 + (parseFloat(getComputedStyle(root).getPropertyValue("--sab")) || 0) : 0);   // the flight stays in view above the card
   }
   setInterval(sync, 400);
   window.addEventListener("flightui", function () { ui().show("map"); sync(); });   // a phone opens on the map
@@ -254,11 +256,11 @@
     xform("translate(" + g.dx + "px," + g.dy + "px)");
   });
   function tap(p) {
-    var now = Date.now(), f = p.t && found[p.t.dataset.k];
-    if (f && p.t.dataset.kind === "plane") { lastTap = null; setQuick(false); msg.textContent = ""; ui().trackPlane(f); }
-    else if (f) { lastTap = null; setQuick(false); goAirport(f); }
+    var now = Date.now(), f = p.t && found[p.t.dataset.k], trk = !!ui().tracking();   // while tracking only X stops it: other taps don't switch away
+    if (f && p.t.dataset.kind === "plane") { lastTap = null; setQuick(false); msg.textContent = ""; if (!trk) ui().trackPlane(f); else if (f.hex === ui().trackedHex()) ui().recenter(); }
+    else if (f && !trk) { lastTap = null; setQuick(false); goAirport(f); }
     else if (lastTap && now - lastTap.t < 350 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 40) {
-      lastTap = null; ui().pan(g.w / 2 - (p.x * g.k + 16), g.h / 2 - (p.y * g.k + 8)); ui().zoom(-1);
+      lastTap = null; if (!trk) ui().pan(g.w / 2 - (p.x * g.k + 16), g.h / 2 - (p.y * g.k + 8)); ui().zoom(-1);   // tracking: zoom in on the flight
     } else lastTap = { t: now, x: p.x, y: p.y };
     sync();
   }

@@ -37,4 +37,27 @@ const c0 = calls;
 assert.strictEqual((await ask("/pelyr/v1/vessels?bbox=1,2,3,4")).headers.get("x-adb-cache"), "hit"); assert.strictEqual(calls, c0, "ships: the same box within a minute is shared");
 assert.strictEqual((await ask("/pelyr/v1/vessels?bbox=5,6,7,8")).status, 200);
 assert.strictEqual((await ask("/pelyr/v1/vessels?bbox=9,9,9,9")).status, 429, "a third box in the minute: over the free plan's 2/min");
+for (const k of db.budget.keys) { k.spent = 0; delete k.left; }
+await ask("/adb/flights/airports/iata/YUL/2026-12-17T14:00/2026-12-18T02:00?x=1");
+assert.ok(Math.abs(db["ap:YUL"].until - (db["ap:YUL"].at + 10 * 3600e3)) < 1000, "window end kept");
+db["ap:YUL"].at -= 7.5 * 3600e3; db["ap:YUL"].until -= 7.5 * 3600e3;   // 7.5 h old: inside the TTL, but 2.5 h of window left
+const c1 = calls; await ask("/adb/flights/airports/iata/YUL/x/y");
+assert.strictEqual(calls, c1 + 1, "under 3 h of window left: refetched");
+const down = globalThis.fetch;
+for (const k of db.budget.keys) { k.spent = 0; delete k.left; }
+globalThis.fetch = async () => { calls++; throw new TypeError("network"); };
+const nf = await ask("/adb/flights/number/NET1");
+assert.strictEqual(nf.status, 502); assert.strictEqual(nf.headers.get("x-adb-cache"), "fail", "unreachable: our answer, so the TV doesn't spend its own key");
+assert.strictEqual(db.budget.keys[0].spent, 0, "never reached: nothing counted");
+globalThis.fetch = async () => { throw Object.assign(new Error("slow"), { name: "TimeoutError" }); };
+await ask("/adb/flights/number/SLOW1");
+assert.strictEqual(db.budget.keys[0].spent, 2, "a timeout may have been charged: counted");
+globalThis.fetch = async () => { calls++; return new Response("oops", { status: 503 }); };
+const five = await ask("/adb/flights/number/NET2");
+assert.strictEqual(five.status, 502); assert.strictEqual(five.headers.get("x-adb-cache"), "fail");
+db["ap:YVR"].at -= 10 * 3600e3;
+assert.strictEqual((await ask("/adb/flights/airports/iata/YVR/a/b")).headers.get("x-adb-cache"), "stale", "upstream down: the old copy");
+globalThis.fetch = async () => { throw new TypeError("network"); };
+assert.strictEqual((await ask("/awc/api/data/metar?ids=CYVR")).status, 502, "passthrough: a failure is a 502, not a crash");
+globalThis.fetch = down;
 console.log("proxy ok");

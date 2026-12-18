@@ -227,6 +227,14 @@
     if (!fieldList) fieldList = ((typeof window !== "undefined" && window.FLIGHT_FIELDS) || []).map(function (a) { return { iata: a[0] || a[1], icao: a[1], lat: a[2], lon: a[3], city: a[4], rwy: a[5] || 0, small: !!a[6] }; });
     return fieldList;
   }
+  // The airport a plane is at: on the ground, or low, within AT_NM of it. -> field {iata, icao, lat, lon, city} | null.
+  var AT_NM = 5, AT_FT = 3000;
+  function atField(f) {
+    if (!f || f.lat == null || !(f.ground || f.alt < AT_FT)) return null;
+    var best = null, bd = AT_NM;
+    guessFields().forEach(function (p) { if (!p.iata || p.iata.length !== 3) return; var d = bearingDist({ lat: f.lat, lon: f.lon }, p)[1]; if (d < bd) { bd = d; best = p; } });
+    return best;
+  }
   function guessFields() { return mainFields || (mainFields = fields().filter(function (p) { return !p.small; })); }   // landing/divert guesses: no strips
   // Zoomed far out: major hubs only. And only airports AeroDataBox has schedules for (js/schedule.js): the others have no board to show.
   function eligible(p, zoom) { var S = typeof window !== "undefined" && window.FlightSchedule; return (zoom >= 3 ? p.hub : true) && (!S || S.hasSchedule(p.icao)); }
@@ -1186,6 +1194,7 @@
     // (or after TRK_REPAN_MS, e.g. parked) the view slides ahead again. Zoom: REGION near either end of its route, else CONTINENT.
     var TRK_OTHERS_ALPHA = 0.5, TRK_LEAD = 0.3, TRK_BOX = 0.16, TRK_REPAN_MS = 10 * 60000, TRK_NEAR_NM = 150, TRK_LOST_MS = 60000;
     var SLIDE_MS = 2000, SLIDE_STEP_MS = 40;
+    var atCb = null;   // atAirport(cb): cb(field, label) when the tracked plane is at another airport
     var trk = null, sch = null, trkTimer = null, slide = null, slideTimer = null;
     var panel = document.createElement("div");
     panel.id = "track-panel"; document.body.appendChild(panel);
@@ -1240,7 +1249,7 @@
             window.FlightAPI.route(f.cs).then(function (r) {
               if (!trk || trk.hex !== hex) return;
               trk.route = r; renderPanel();
-              return window.FlightAPI.flightTimes(trk.label, r, f.cs).then(function (t) {
+              return window.FlightAPI.flightTimes(trk.label, r, f.cs, (atField(f) || {}).iata).then(function (t) {
                 if (!trk || trk.hex !== hex) return;
                 trk.times = t; trk.route = scheduledRoute(t, r) || r;
                 // adsbdb holds one route per callsign, often another leg: check it against where the plane is
@@ -1258,13 +1267,18 @@
               });
             }).then(ready, ready);
           }
-          if (!trk.locked) { trk.locked = true; repan(true); }
+          if (!trk.locked && !trk.held) { trk.locked = true; repan(true); }
+          var here = atField(f), S = window.FlightSchedule;   // at an airport other than the board's: offer its board, once per airport per flight
+          if (here && atCb && here.iata !== window.FlightAPI.airport().iata && !(trk.offered = trk.offered || {})[here.iata] && (!S || S.hasSchedule(here.icao))) { trk.offered[here.iata] = true; atCb(here, trk.label); }
         }
         renderPanel(); if (shown) draw();
       });
     }
+    // Map px hidden at the bottom (the phone's flight card and tabs): the tracked plane is kept in the middle of what's left.
+    var coverB = 0;
+    function aboveCard(c, z) { var px = SCREEN_H / ZOOM_NM[z]; return { lat: c.lat - coverB / 2 / (60 * px), lon: c.lon }; }
     function repan(instant) {
-      var now = Date.now(), ll = trkPos(now), z = trkZoom(), c = leadCenter(ll[0], ll[1], !trk.fix.ground && trk.fix.track != null ? trk.fix.track : Math.random() * 360, z, TRK_LEAD);   // parked: a fresh spot each time
+      var now = Date.now(), ll = trkPos(now), z = trkZoom(), c = aboveCard(leadCenter(ll[0], ll[1], !trk.fix.ground && trk.fix.track != null ? trk.fix.track : Math.random() * 360, z, TRK_LEAD), z);   // parked: a fresh spot each time
       trk.lastPan = now;
       if (instant || z !== ZOOM || !shown) { view(c.lat, c.lon, z); return; }
       startSlide(c);
@@ -1315,7 +1329,7 @@
       ctx.fillStyle = DOT; ctx.font = "700 22px 'Helvetica Neue', Arial, sans-serif";
       ctx.fillText(trk.label, xy[0] + 34, xy[1]);
       ctx.font = "700 18px 'Helvetica Neue', Arial, sans-serif";
-      var out = Math.abs(xy[0] - W / 2) > W * TRK_BOX || Math.abs(xy[1] - H / 2) > H * TRK_BOX;
+      var out = Math.abs(xy[0] - W / 2) > W * TRK_BOX || Math.abs(xy[1] - (H - coverB) / 2) > (H - coverB) * TRK_BOX;
       if (!slide && trk.locked && (out || now - trk.lastPan > TRK_REPAN_MS)) setTimeout(function () { if (trk && !slide) repan(false); }, 0);
     }
     function paint(lines) {
@@ -1459,6 +1473,7 @@
         window.FlightAPI.flown(hex).then(function (p) { if (trk && trk.hex === hex) { trk.flown = p; checkOrigin(); renderPanel(); if (shown) draw(); } });
       },
       trackStop: function () { trackStop(true); },
+      atAirport: function (cb) { atCb = cb; },
       tracking: function () { return trk ? trk.label : sch ? sch.label : null; },
       // A plane on the map already labelled `q` (AC8151 flies as JZA8151): -> {hex, cs, query} | null.
       onMap: function (q) {
@@ -1477,7 +1492,11 @@
         return pan.port;
       },
       // Phone gestures: drag the map by (dx, dy) px (stops tracking); the plane within r px of (x, y) as {hex, cs, query}, or null.
-      panBy: function (dx, dy) { if (pan) return; var ll = unproject(W / 2 - dx, H / 2 - dy); trackStop(); view(ll[0], ll[1], ZOOM); },
+      // While tracking, a drag keeps the flight (only its X stops it) and stops following it until recenter().
+      panBy: function (dx, dy) { if (pan) return; var ll = unproject(W / 2 - dx, H / 2 - dy); if (trk) { trk.locked = false; trk.held = true; } else trackStop(); view(ll[0], ll[1], ZOOM); },
+      recenter: function () { if (trk && trk.fix) { trk.locked = true; trk.held = false; repan(false); } },
+      trackedHex: function () { return trk ? trk.hex : null; },
+      coverBottom: function (px) { if (Math.abs(px - coverB) < 4) return; coverB = Math.max(0, px); if (trk && trk.locked && trk.fix) repan(false); },
       // Phone taps: where the planes and (from zoom 2, where they are drawn) airports are, in map px, for invisible tap boxes.
       targets: function () {
         var now = Date.now();

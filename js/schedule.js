@@ -17,13 +17,19 @@
   var BASE = proxy("/adb", "https://" + HOST);
   // The TV asks the web app's shared copy first (one cache and budget for every device), and AeroDataBox itself only if that can't be reached.
   var SHARED = typeof window !== "undefined" && apiBase == null ? ((window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.sharedBase) || "https://radar-watch.netlify.app") : null;
-  function adbGet(path, key, f) {
-    var direct = function () { return f(BASE + path, { headers: { "x-rapidapi-key": key, "x-rapidapi-host": HOST } }); };
-    if (!SHARED) return direct();
-    return f(SHARED + "/adb" + path, { headers: { "x-radar": "tv" } }).then(function (r) { return r.status === 403 || r.status >= 500 ? direct() : r; }, direct);
+  // onDirect: counts the call against the TV's own key, only when it is really made. The shared site answering about
+  // AeroDataBox (x-adb-cache set: stale copy, budget, upstream failure) is an answer; only an unreachable site or a crash goes direct.
+  function adbGet(path, key, f, onDirect, shared) {
+    shared = shared !== undefined ? shared : SHARED;
+    var direct = function () { if (onDirect && !onDirect()) return Promise.reject("budget"); return f(BASE + path, { headers: { "x-rapidapi-key": key, "x-rapidapi-host": HOST } }); };
+    if (!shared) return direct();
+    var answered = function (r) { return r.headers && r.headers.get && r.headers.get("x-adb-cache"); };
+    return f(shared + "/adb" + path, { headers: { "x-radar": "tv" } }).then(function (r) { return r.status === 403 || (r.status >= 500 && !answered(r)) ? direct() : r; }, direct);
   }
   var FRESH_MS = 8 * 3600000,   // refetch before the 10h-ahead window runs out; live ADS-B covers in between
-      BACK_MS = 2 * 3600000, AHEAD_MS = 10 * 3600000;
+      BACK_MS = 2 * 3600000, AHEAD_MS = 10 * 3600000,
+      RETRY_MS = 15 * 60000,
+      LEFT_MS = 3 * 3600000;   // a copy with less of its window still ahead than this is refetched, whatever its age   // after any ask (an old shared copy, a failure): not again for this long
   // 2 units/call (confirmed from the rate-limit headers): 180 calls = 360 of the 400 units, leaving slack
   var CAP = 180, CALLS = 1;
   var DELAY_MS = 15 * 60000;
@@ -72,9 +78,10 @@
     };
   }
   function rowsOf(list, dir) {
+    var seen = {};   // AeroDataBox lists some flights twice (AC8721); the same number at the same time is one flight
     return (list || []).filter(function (f) { return f.codeshareStatus !== "IsCodeshared" && !f.isCargo; })
       .map(function (f) { return normalizeAdb(f, dir); })
-      .filter(function (r) { return r.flightNo && r._sched; })
+      .filter(function (r) { var k = r.flightNo + "|" + r._sched; if (!r.flightNo || !r._sched || seen[k]) return false; return (seen[k] = true); })
       .sort(function (a, b) { return a._sched < b._sched ? -1 : a._sched > b._sched ? 1 : 0; });
   }
   function offsetOf(lists) {
@@ -91,16 +98,16 @@
   // reset) is down to UNITS_FLOOR: it counts usage from outside the app too.
   var UNITS_PER_CALL = 2, UNITS_FLOOR = 20;
   // The first key with credit left (a backup key takes over when the main one runs out); -1, and the limit message, when none.
-  function pick(st, nowUtc, keys) {
+  function pick(st, nowUtc, keys, quiet) {   // quiet: the shared copy is still worth asking, so no limit message
     if (!keys.some(Boolean)) return -1;
-    for (var i = 0; i < keys.length; i++) if (keys[i] && spend(st, CALLS, nowUtc, i, true)) return i;
-    capped(); return -1;
+    for (var i = 0; i < keys.length; i++) if (keys[i] && spend(st, CALLS, nowUtc, i, true, true)) return i;
+    if (!quiet) capped(); return -1;
   }
   function keysOf(deps) { var c = (typeof window !== "undefined" && window.FLIGHT_CONFIG) || {}; return deps.key != null ? [deps.key] : [c.adbKey || "", c.adbKey2 || "", c.adbKey3 || ""]; }
   function capped() { if (typeof window !== "undefined" && window.FlightErrors) window.FlightErrors.show("AERODATABOX  \u00b7  MONTHLY LIMIT REACHED"); return false; }
-  var viaServer = apiBase != null;   // proxy.js: one shared cache and budget for every device, so no per-browser counting
+  var viaServer = apiBase === "";   // the web build's own proxy.js keeps the budget; dev-proxy.js (localhost) forwards our key, so that is counted
   // i: which key (0 the main one, 1 and 2 the backups), each with its own count and RapidAPI balance.
-  function spend(st, n, nowUtc, i, quiet) {
+  function spend(st, n, nowUtc, i, quiet, peek) {
     if (!st || viaServer) return true;
     var sfx = i ? "-" + i : "", out = quiet ? function () { return false; } : capped;
     var k = "adb:" + new Date(nowUtc).toISOString().slice(0, 7) + sfx, used = Number(st.getItem(k)) || 0;
@@ -108,7 +115,7 @@
     var lim = null; try { lim = JSON.parse(st.getItem("adb:limits" + (i ? i + 1 : ""))); } catch (e) {}
     var left = lim && Number(lim["x-ratelimit-api-units-remaining"]);
     if (lim && lim._resetAt > nowUtc && left - n * UNITS_PER_CALL < UNITS_FLOOR) return out();
-    st.setItem(k, String(used + n));
+    if (!peek) st.setItem(k, String(used + n));
     return true;
   }
   // A record past its window (out of credit, or offline for a while): the same
@@ -138,7 +145,7 @@
   // -> Promise<{fetchedAt, offsetMin, dep: [row], arr: [row]} | null>. Fresh
   // cache: no call. Over budget, no key or a failed fetch: the stale cache
   // (or null, and the board runs on live data alone).
-  var inflight = {}, COV_MS = 7 * 86400000, covSet = null;
+  var inflight = {}, triedAt = {}, held = {}, COV_MS = 7 * 86400000, covSet = null;
   // The airports AeroDataBox keeps schedules for, {ICAO: 1} (a free call, kept a week here and by proxy.js); null until known.
   function coverage(st, nowUtc, keys, f) {
     var key = keys.filter(Boolean)[0], rec = null;
@@ -164,25 +171,28 @@
     var st = deps.storage !== undefined ? deps.storage : store();
     var nowUtc = deps.now != null ? deps.now : Date.now();
     var keys = keysOf(deps), rec = st ? readRec(st, ap.iata) : null;
-    if (rec && nowUtc - rec.fetchedAt < FRESH_MS) return Promise.resolve(rec);
+    if (rec && nowUtc - rec.fetchedAt < Math.min(FRESH_MS, AHEAD_MS - LEFT_MS)) return Promise.resolve(rec);
     if (inflight[ap.iata]) return inflight[ap.iata];
-    var f = deps.fetch || fetch;
+    if (nowUtc - (triedAt[ap.iata] || 0) < RETRY_MS) return Promise.resolve(standIn(rec || held[ap.iata] || null, nowUtc));
+    triedAt[ap.iata] = nowUtc;
+    var f = deps.fetch || fetch, shared = deps.shared !== undefined ? deps.shared : SHARED;
     var p = covered(ap, st, nowUtc, keys, f).then(function (ok) {   // an airport with no schedule feed would cost 2 units for nothing
-    var ki = ok ? pick(st, nowUtc, keys) : -1;
-    if (ki < 0) return standIn(rec, nowUtc);
+    var ki = ok ? pick(st, nowUtc, keys, !!shared) : -1;
+    if (!ok || (ki < 0 && !shared)) return standIn(rec, nowUtc);   // own keys spent: the shared copy costs this device nothing
     var off = rec && rec.offsetMin != null ? rec.offsetMin : guessOffset(ap.lon), localNow = nowUtc + off * 60000;
     var from = fmt(localNow - BACK_MS), to = fmt(localNow + AHEAD_MS);
     var path = "/flights/airports/iata/" + ap.iata + "/" + from + "/" + to +   // no direction: both in one response
       "?withLeg=false&withCancelled=true&withCodeshared=true&withCargo=false&withPrivate=false&withLocation=false";
     var at = nowUtc;   // behind proxy.js: when the shared copy was fetched, possibly hours ago
-    return adbGet(path, keys[ki], f).then(function (r) {
+    return adbGet(path, keys[ki], f, function () { return ki >= 0 && spend(st, CALLS, nowUtc, ki); }, shared).then(function (r) {
       logLimits(r, st, ki); at = cachedAt(r, nowUtc);
       return r.ok ? r.json() : Promise.reject(r.status);
     }).then(function (res) {
       var dep = res.departures || [], arr = res.arrivals || [], o = offsetOf([dep, arr]);
       var out = { fetchedAt: at, offsetMin: o != null ? o : off, dep: rowsOf(dep, "dep"), arr: rowsOf(arr, "arr") };
       if (st) { try { st.setItem("sched:" + ap.iata, JSON.stringify(out)); } catch (e) {} }
-      return out;
+      held[ap.iata] = out;   // in memory too: a full localStorage mustn't leave the throttle with nothing to show
+      return standIn(out, nowUtc);   // a shared copy past its window is yesterday's: as a stand-in, not as today's
     });
     }).catch(function (e) { console.warn("AeroDataBox " + ap.iata + " failed:", e); return standIn(rec, nowUtc); })
       .then(function (v) { delete inflight[ap.iata]; return v; });
@@ -235,11 +245,12 @@
     var keys = keysOf(deps), ck = "flt:" + cs, hit = null;   // a number and a callsign never collide (AC8151 vs JZA8151)
     try { hit = st && JSON.parse(st.getItem(ck)); } catch (e) {}
     if (hit && nowUtc - hit.at < FRESH_MS) return Promise.resolve(hit.legs);
-    var ki = cs ? pick(st, nowUtc, keys) : -1;
-    if (ki < 0) return Promise.resolve(null);
+    var shared = deps.shared !== undefined ? deps.shared : SHARED;
+    var ki = cs ? pick(st, nowUtc, keys, !!shared) : -1;
+    if (!cs || (ki < 0 && !shared)) return Promise.resolve(null);
     var f = deps.fetch || fetch;
     var at = nowUtc;
-    return adbGet("/flights/" + searchBy + "/" + encodeURIComponent(cs) + "?withAircraftImage=false&withLocation=false&withFlightPlan=false", keys[ki], f).then(function (r) {
+    return adbGet("/flights/" + searchBy + "/" + encodeURIComponent(cs) + "?withAircraftImage=false&withLocation=false&withFlightPlan=false", keys[ki], f, function () { return ki >= 0 && spend(st, CALLS, nowUtc, ki); }, shared).then(function (r) {
       logLimits(r, st, ki); at = cachedAt(r, nowUtc);
       return r.ok ? r.json() : Promise.reject(r.status);
     }).then(function (list) {
@@ -378,6 +389,35 @@
         return flightLegs("AC551", null, { storage: lst, now: NOW, key: "k", fetch: fFetch }, "number").then(function () {
           assert.strictEqual(fcalls, 2); assert.ok("flt:AC551" in legsMem && "flt:ACA551" in legsMem);
         });
+      }).then(function () {
+        assert.strictEqual(rowsOf([dep, dep], "dep").length, 1, "listed twice: one row");
+        var tries = 0, down = function () { tries++; return Promise.reject(503); }, DUB = { iata: "DUB", lon: -6.3 };
+        return get(DUB, { storage: fakeSt, now: NOW, key: "k", fetch: down }).then(function () {
+          return get(DUB, { storage: fakeSt, now: NOW + 60000, key: "k", fetch: down });
+        }).then(function () {
+          assert.strictEqual(tries, 1, "a failed fetch isn't retried every refresh");
+          return get(DUB, { storage: fakeSt, now: NOW + RETRY_MS, key: "k", fetch: down });
+        }).then(function () { assert.strictEqual(tries, 2, "retried after RETRY_MS"); });
+      }).then(function () {
+        var seenUrls = [], reply = function (status, tag) { return Promise.resolve({ ok: status === 200, status: status, json: function () { return Promise.resolve({ departures: [dep], arrivals: [] }); },
+          headers: { forEach: function () {}, get: function (k) { return k === "x-adb-cache" ? tag : k === "x-cached-at" ? String(NOW - 9 * 3600000) : null; } } }); };
+        var via = function (status, tag) { return function (u) { seenUrls.push(u); return /^https:\/\/shared/.test(u) ? reply(status, tag) : reply(200, null); }; };
+        var sm = {}, sst = { getItem: function (k) { return k in sm ? sm[k] : null; }, setItem: function (k, v) { sm[k] = String(v); } };
+        var o = { storage: sst, now: NOW, key: "k", shared: "https://shared" };
+        return get({ iata: "AAA", lon: 0 }, Object.assign({ fetch: via(502, "fail") }, o)).then(function () {
+          assert.strictEqual(seenUrls.length, 1, "the shared site answered (tagged): no direct call"); assert.ok(!sm["adb:2026-12"], "nothing counted");
+          return get({ iata: "BBB", lon: 0 }, Object.assign({ fetch: via(503, null) }, o));
+        }).then(function () {
+          assert.ok(/aerodatabox/.test(seenUrls[2]), "the site itself broken: direct"); assert.strictEqual(sm["adb:2026-12"], "1", "and only that is counted");
+          return get({ iata: "CCC", lon: 0 }, Object.assign({ fetch: via(200, "stale") }, o));
+        }).then(function (c) {
+          assert.ok(c && c.dep.length, "an old shared copy is shown");
+          return get({ iata: "CCC", lon: 0 }, Object.assign({ fetch: via(200, "stale") }, o, { now: NOW + 60000 }));
+        }).then(function () {
+          assert.strictEqual(seenUrls.length, 4, "and not asked for again every refresh");
+          sm["adb:2026-12"] = String(CAP);
+          return get({ iata: "DDD", lon: 0 }, Object.assign({ fetch: via(200, "hit") }, o));
+        }).then(function (d) { assert.ok(d && d.dep.length, "own budget spent: the shared copy still comes"); });
       }).then(function () {
         console.log("schedule.js self-check passed");
       });

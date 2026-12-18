@@ -153,8 +153,12 @@
     });
   }
 
+  // A 404 is an answer (no route); anything else (429, network) is retried after RETRY_MS, not kept until reload.
+  var RETRY_MS = 2 * 60000, retryAt = {};
+  function noAnswer(cache, k) { return function (e) { if (e === 404) cache[k] = null; else retryAt[k] = Date.now() + RETRY_MS; return null; }; }
   function lookupRoute(cs) {
     if (cs in routeCache) return Promise.resolve(routeCache[cs]);
+    if (retryAt[cs] > Date.now()) return Promise.resolve(null);
     if (!/^[A-Z0-9]{4,8}$/i.test(cs || "")) { routeCache[cs] = null; return Promise.resolve(null); }   // adsbdb answers 400 "invalid callsign" outside 4-8
     return fetch(ADSBDB_BASE + "/callsign/" + encodeURIComponent(cs))
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
@@ -170,7 +174,7 @@
         } : null;
         return routeCache[cs];
       })
-      .catch(function () { routeCache[cs] = null; return null; });
+      .catch(noAnswer(routeCache, cs));
   }
 
   // Some carriers fly on the registration as callsign (Pacific Coastal:
@@ -180,13 +184,14 @@
   var operatorCache = {};
   function lookupOperator(reg) {
     if (reg in operatorCache) return Promise.resolve(operatorCache[reg]);
+    if (retryAt["reg:" + reg] > Date.now()) return Promise.resolve(null);
     return fetch(ADSBDB_BASE + "/aircraft/" + encodeURIComponent(reg))
       .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
       .then(function (j) {
         var ac = j && j.response && j.response.aircraft;
         return (operatorCache[reg] = (ac && OPERATOR_IATA[ac.registered_owner_operator_flag_code]) || null);
       })
-      .catch(function () { return (operatorCache[reg] = null); });
+      .catch(function (e) { if (e === 404) operatorCache[reg] = null; else retryAt["reg:" + reg] = Date.now() + RETRY_MS; return null; });
   }
 
   function phaseOf(vr) {
@@ -399,25 +404,58 @@
   // The flight number people know ("AC123"), the radio callsign only when there's none. Board and map both use it.
   function codeOf(route, cs) { return route && /^\D/.test(route.iata) ? route.iata : cs || ""; }
   function withAirline(no, airline) { return /^\d/.test(no) && airline ? airline + no : no; }   // adsbdb "3328": airline lost
+  // A schedule number that names a plane whose route says elsewhere: listed (that number, else the same number under
+  // another carrier) within LATE_MS before to NEAR_AHEAD_MS after now -> {no, dt}, else null. nos: {flightNo: [_sched]}.
+  var NEAR_AHEAD_MS = 60 * 60000, CRUISE_FT = 18000;
+  function listedNear(nos, no, now) {
+    var best = null;
+    [no, sameNumber(no, nos)].forEach(function (k) {
+      if (best || !k || !nos[k]) return;
+      nos[k].forEach(function (t) {
+        var dt = naiveMs(t) - now;
+        if (dt >= -LATE_MS && dt <= NEAR_AHEAD_MS && (!best || Math.abs(dt) < best.dt)) best = { no: k, dt: Math.abs(dt) };
+      });
+    });
+    return best;
+  }
+  function awayFrom(a, ap) {   // heading more than 90 degrees off the airport's bearing
+    if (!ap || a.lat == null || a.track == null) return false;
+    var k = Math.cos(ap.lat * Math.PI / 180), brg = Math.atan2((ap.lon - a.lon) * k, ap.lat - a.lat) * 180 / Math.PI;
+    return Math.abs(((a.track - brg) % 360 + 540) % 360 - 180) > 90;
+  }
+  function cruising(a) { return a.alt_baro >= CRUISE_FT && Math.abs(a.baro_rate || 0) < 500; }   // high and level: passing over
   function classify(resolved, depNos, arrNos, iata, now) {
     var dep = [], arr = [];
     Object.keys(turned).forEach(function (k) { if (now - turned[k] > TURNED_KEEP_MS) delete turned[k]; });
     resolved.forEach(function (x) {
-      var route = x.route, isDep, isArr, vr0 = x.a.baro_rate || 0, viaYvr = false;
+      var route = x.route, isDep, isArr, vr0 = x.a.baro_rate || 0, viaYvr = false, hint = "", hd = null, ha = null;
       if (route) {
         isDep = route.origin === iata; isArr = route.dest === iata;
         if (!isDep && !isArr && route.iata) {
-          var inD = !!(depNos[route.iata] || sameNumber(route.iata, depNos)), inA = !!(arrNos[route.iata] || sameNumber(route.iata, arrNos));
-          if (inD && inA) { isArr = vr0 < 0; isDep = !isArr; } else { isDep = inD; isArr = inA; }
-          if (!isDep && !isArr) { var pa = pathOf(x.a, active); isArr = pa === "arr"; isDep = pa === "dep"; }
+          hd = listedNear(depNos, route.iata, now); ha = listedNear(arrNos, route.iata, now); var pa = pathOf(x.a, active);
+          if (cruising(x.a)) hd = ha = null;
+          if (hd && ha) { isArr = pa ? pa === "arr" : ha.dt !== hd.dt ? ha.dt < hd.dt : vr0 < 0; isDep = !isArr; }
+          else { isDep = !!hd; isArr = !!ha; }
+          hint = isArr ? ha && ha.no : isDep ? hd && hd.no : "";
+          if (!isDep && !isArr) { isArr = pa === "arr"; isDep = pa === "dep"; }
           viaYvr = true;
+        }
+        // The route database often has the plane's next leg (ROU1815 taxiing in from Cancún, listed YYZ->YQB): when the
+        // schedule has that number only the other way round, due now, and the plane can be moving that way, the schedule wins.
+        if (!viaYvr && isDep !== isArr && route.iata) {
+          var mine = listedNear(isDep ? depNos : arrNos, route.iata, now), other = listedNear(isDep ? arrNos : depNos, route.iata, now);
+          var down = x.a.alt_baro === "ground";
+          if (!mine && other && (down || (isDep ? vr0 < -300 : vr0 > 300))) { isDep = !isDep; isArr = !isArr; hint = other.no; viaYvr = true; }
         }
       } else if (x.carrier) {
         isArr = vr0 < -250; isDep = vr0 > 250;
       }
+      var leaving = x.a.alt_baro !== "ground" && awayFrom(x.a, active) && (vr0 > 1000 || (vr0 > -300 && x.a.alt_baro >= 10000 && (x.a.dst || 0) > 25));   // downwind legs and holds are nearer and lower
+      if (isArr && !isDep && leaving) { isArr = false; isDep = true; viaYvr = true; hint = (listedNear(depNos, (route && route.iata) || "", now) || {}).no || ""; }   // GFA165 climbing out: its next leg
       var tk = x.a.hex + " " + x.cs;
       if (route && isDep && !isArr && x.a.alt_baro < 10000 && vr0 < -500) turned[tk] = now;
       if (route && tk in turned && (isDep || isArr)) { isDep = false; isArr = true; turned[tk] = now; }
+      if (viaYvr && (hd || ha)) hint = isArr ? (ha && ha.no) || "" : isDep ? (hd && hd.no) || "" : "";   // after a turn, the arrival's number
       if (!isDep && !isArr) return;
       var st = liveState(x.a, isArr);
       if (!st) return;
@@ -431,6 +469,7 @@
         cs: x.cs,
         hex: x.a.hex,
         place: route && !viaYvr ? (route.origin === iata ? route.dest : route.origin) : "",
+        hint: hint || "",                           // the schedule number classify placed it by (route said elsewhere)
         carrier: x.carrier || "",
         alt: st.alt,
         phase: st.phase,
@@ -452,74 +491,60 @@
   // airports) shows what happened instead of a stale ON TIME.
   var seenDone = {}, SEEN_KEEP_MS = 3 * 3600000;
   try { seenDone = JSON.parse(window.localStorage.getItem("seenDone")) || {}; } catch (e) {}   // kept across reloads
+  function seenKey(ap, dir, no) { return ap + ":" + (dir || "") + ":" + no; }   // a through flight's two legs, and each airport, apart
   function saveSeen() { try { window.localStorage.setItem("seenDone", JSON.stringify(seenDone)); } catch (e) {} }
   function mergeColumn(liveRows, yvrRows, n, nowMs, opts) {
     Object.keys(seenDone).forEach(function (k) { if (nowMs - seenDone[k].ms > SEEN_KEEP_MS) delete seenDone[k]; });
     var yvrByNo = {};
     var yvrByCs = {};
-    yvrRows.forEach(function (y) { if (y.flightNo) yvrByNo[y.flightNo] = y; if (y.callSign) yvrByCs[y.callSign] = y; });
-    var claimed = {};   // yvr flightNo already paired to a live row
-
-    // Match a live row to its YVR board row, best signal first:
-    //  1. exact flight number
-    //  2. digit suffix (adsbdb dropped the carrier: "610" -> "F8610")
-    //  3. codeshare fallback: same other-end airport code, scheduled nearest to
-    //     now (Jazz "QK320" from YQQ -> Air Canada "AC8320" from YQQ). Fuzzy, so
-    //     only used when 1 & 2 fail, and never reuses a row already claimed.
-    function matchYvr(lr) {
-      var c = lr.cs && yvrByCs[lr.cs];                 // 0. radio callsign, where the schedule lists it
-      if (c && !claimed[c.flightNo]) return c;
-      var y = yvrByNo[lr.iata];
-      if (y && !claimed[y.flightNo]) return y;
-
-      var num = (lr.iata || "").replace(/^\D+/, "");
-      if (num) {
-        var hits = yvrRows.filter(function (r) {
-          return r.flightNo && !claimed[r.flightNo] &&
-            r.flightNo.slice(-num.length) === num &&
-            /\D/.test(r.flightNo.slice(0, -num.length) || " ");
-        });
-        if (hits.length === 1) return hits[0];
-      }
-
-      // Same airline first: Aer Lingus flies EI126 as "EI1MN", and AC800 to the same city mustn't take it. A same-airline
-      // flight still waiting past its time (delayed) may be up to LATE_MS old; otherwise within 90 min of now.
-      if (lr.place) {
-        var al = /^[A-Z0-9]{2}/.exec(lr.iata || ""), best = null, bestK = Infinity;
-        yvrRows.forEach(function (r) {
-          if (claimed[r.flightNo] || r.code !== lr.place || !r._sched) return;
-          var t = naiveMs(r._sched), dt = Math.abs(t - nowMs), same = !!al && r.flightNo.indexOf(al[0]) === 0;
+    var nearer = function (o, k, y) { if (!o[k] || Math.abs(naiveMs(y._sched || "") - nowMs) < Math.abs(naiveMs(o[k]._sched || "") - nowMs)) o[k] = y; };   // two legs, one number: the one nearest now
+    yvrRows.forEach(function (y) { if (y.flightNo) nearer(yvrByNo, y.flightNo, y); if (y.callSign) nearer(yvrByCs, y.callSign, y); });
+    // Every (plane, schedule row) pair that could be the same flight, scored best first; then paired in that order, each
+    // plane and each row at most once, so a fuzzy match can't take a row another plane matches exactly.
+    //  0 radio callsign the schedule lists, 1 exact flight number, 2 the number classify placed it by,
+    //  3 digit suffix (adsbdb dropped or swapped the carrier: "610" -> "F8610") from the same airline or the same other end,
+    //  4 same airline to the same other end (Aer Lingus flies EI126 as "EI1MN"), 5 another airline to the same other end
+    //  within CODESHARE_MS (Jazz "QK320" for Air Canada "AC8320"), 6 registration callsign: that carrier's row nearest now.
+    var CODESHARE_MS = 30 * 60000, NEAR_MS = 90 * 60000;
+    function candidates(lr) {
+      var settled = function (y) { return lr._roll ? lr.phase === "DEPARTING" && /^DEPART/.test(y.status) : lr.phase !== "ARRIVED" && /^ARRIV/.test(y.status); };   // the schedule says that leg is done
+      var out = [], add = function (y, k) { if (y && y.flightNo && !settled(y)) out.push({ y: y, k: k }); };
+      add(lr.cs && yvrByCs[lr.cs], 0);
+      add(yvrByNo[lr.iata], 1);
+      if (lr.hint) add(yvrByNo[lr.hint], 2);
+      var m = /^([A-Z0-9]{2})\d/.exec(lr.iata || ""), al = m && /[A-Z]/.test(m[1]) ? m[1] : "";   // "4N540": 4N; "610": none
+      var num = al ? lr.iata.slice(2) : (lr.iata || "").replace(/^\D+/, "");
+      yvrRows.forEach(function (r) {
+        if (!r.flightNo) return;
+        var same = !!al && r.flightNo.indexOf(al) === 0, t = r._sched ? naiveMs(r._sched) : NaN, dt = t === t ? Math.abs(t - nowMs) / 1e9 : 0.5;   // untimed: after any timed one
+        if (num && r.flightNo !== lr.iata && r.flightNo.slice(-num.length) === num && /\D/.test(r.flightNo.slice(0, -num.length) || " ")
+            && (!al || same || (lr.place && r.code === lr.place))) add(r, 3 + dt);
+        if (lr.place && r.code === lr.place && t === t) {
           var waiting = t < nowMs && !/^(DEPART|ARRIV|CANCEL)/.test(r.status);
-          if (dt >= (same && waiting ? LATE_MS : 90 * 60000)) return;
-          var k = (same ? 0 : 1e10) + dt;
-          if (k < bestK) { bestK = k; best = r; }
-        });
-        if (best) return best;
-      }
-
-      // 4. registration-callsign flights: that carrier's row nearest now.
-      if (lr.carrier) {
-        var cBest = null, cDt = Infinity;
-        yvrRows.forEach(function (r) {
-          if (claimed[r.flightNo] || !r._sched || (r.flightNo || "").indexOf(lr.carrier) !== 0) return;
-          var dt = Math.abs(naiveMs(r._sched) - nowMs);
-          if (dt < cDt) { cDt = dt; cBest = r; }
-        });
-        if (cBest && cDt < 90 * 60000) return cBest;
-      }
-      return null;
+          if (same && Math.abs(t - nowMs) < (waiting ? LATE_MS : NEAR_MS)) add(r, 4 + dt);
+          else if (!same && !r.callSign && Math.abs(t - nowMs) < CODESHARE_MS) add(r, 5 + dt);   // a listed callsign would have matched at 0
+        }
+        if (lr.carrier && r.flightNo.indexOf(lr.carrier) === 0 && Math.abs(t - nowMs) < NEAR_MS) add(r, 6 + dt);
+      });
+      return out;
     }
+    var pairs = [];
+    liveRows.forEach(function (lr, i) { candidates(lr).forEach(function (c) { pairs.push({ i: i, y: c.y, k: c.k }); }); });
+    pairs.sort(function (a, b) { return a.k - b.k; });
+    var matchOf = {}, claimed = {};
+    pairs.forEach(function (p) { if (!(p.i in matchOf) && !claimed[p.y.flightNo]) { matchOf[p.i] = p.y; claimed[p.y.flightNo] = true; } });
 
     // Format live rows; each keeps a time sort key so the whole column can be
     // ordered chronologically (like a real board), not split into blocks.
-    var shown = {}, live = [];
-    liveRows.forEach(function (lr) {
-      var y = matchYvr(lr);
-      if (!y && lr.carrier) return;   // registration callsign we can't place: skip, not "CGPCW"
-      if (y) claimed[y.flightNo] = true;
-      var no = y ? y.flightNo : lr.flightNo;   // prefer YVR's proper flight number
-      if (y && lr.actualMs) seenDone[no] = { ms: lr.actualMs, arr: lr.phase === "ARRIVED" };
-      else if (y && y.dir === "dep" && !lr._roll && !seenDone[no]) seenDone[no] = { ms: nowMs, arr: false };   // seen airborne: it left, whenever
+    var shown = {}, live = [], ap = (opts && opts.ap) || active.iata;
+    liveRows.forEach(function (lr, i) {
+      var y = matchOf[i] || null;
+      if (!y && (lr.carrier || lr.hint)) return;   // registration callsign we can't place, or placed by a number no row now takes: skip
+      var no = y ? y.flightNo : lr.flightNo;   // prefer the schedule's proper flight number
+      if (!y && (claimed[no] || shown[no])) no = lr.cs || no;   // another plane has that number: this one keeps its callsign
+      var sk = seenKey(ap, y && y.dir, no);
+      if (y && lr.actualMs) seenDone[sk] = { ms: lr.actualMs, arr: lr.phase === "ARRIVED" };
+      else if (y && y.dir === "dep" && !lr._roll && !seenDone[sk]) seenDone[sk] = { ms: nowMs, arr: false };   // seen airborne: it left, whenever
       live.push({
         time: lr.actualMs ? clockOf(lr.actualMs) : (y ? y.time : ""),   // actual touchdown/takeoff if seen
         flightNo: no,
@@ -537,11 +562,12 @@
     // YVR filler rows (already arrived/departed + upcoming), with sort key.
     var filler = windowNow(yvrRows, n, nowMs, opts).filter(function (r) { return !shown[r.flightNo]; })
       .map(function (r) {
-        var d = seenDone[r.flightNo];
+        var d = seenDone[seenKey(ap, r.dir, r.flightNo)];
         if (d && d.arr === (r.dir === "arr") && r.status !== "DEPARTED" && r.status !== "ARRIVED")
           return { time: clockOf(d.ms), flightNo: r.flightNo, city: r.city, status: d.arr ? "ARRIVED" : "DEPARTED", _live: false, _ms: d.ms };
-        var late = (!r.status || r.status === "ON TIME") && isLate(r, nowMs);   // past its time and not gone
-        return { time: r.time, flightNo: r.flightNo, city: r.city, status: late ? "DELAYED" : r.status,
+        var open = !r.status || r.status === "ON TIME", late = open && isLate(r, nowMs);   // past its time and not gone
+        var mute = open && !late && !!r._sched && nowMs - naiveMs(r._sched) >= DELAYED_MS;   // past due, nothing to say it's still here or gone: no stale ON TIME
+        return { time: r.time, flightNo: r.flightNo, city: r.city, status: late ? "DELAYED" : mute ? "" : r.status,
                  _live: false, _ms: r._sched ? naiveMs(r._sched) : 0 };
       });
 
@@ -569,7 +595,7 @@
     var gone = [], late = [], coming = [];
     rows.slice().sort(byTime).forEach(function (r) {
       var t = r._sched ? naiveMs(r._sched) : NaN, ago = nowMs - t;
-      if (!r._sched || /^(DEPART|ARRIV)/.test(r.status)) gone.push(r);
+      if (!r._sched || /^(DEPART|ARRIV|CANCEL)/.test(r.status)) gone.push(r);   // cancelled: settled, never late
       else if (ago <= 0) coming.push(r);
       else if (ago >= DELAYED_MS && ago <= LATE_MS && r.status !== "SCHEDULED" && !r._unknown) late.push(r);   // SCHEDULED: a stand-in schedule that knows nothing of today
       else gone.push(r);
@@ -580,16 +606,16 @@
     return open.slice(0, Math.max(0, n - g)).concat(g ? gone.slice(-g) : []).sort(byTime);
   }
 
-  // A very busy airport (more than BUSY_ROWS flights within BUSY_NEAR_MS of now), or one with more delayed flights
+  // A very busy airport (more than a page of flights between PAGE_BACK_MS ago and BUSY_AHEAD_MS ahead), or one with more delayed flights
   // than a page leaves room for, gets time slots of `n` rows: every delayed flight, then up to MAX_PAGES of what's
   // next (a delayed-free board starts PAGE_BACK_MS back). The board flips through them.
-  var BUSY_ROWS = 12, BUSY_NEAR_MS = 10 * 60000, PAGE_BACK_MS = 10 * 60000, MAX_PAGES = 3;
+  var BUSY_AHEAD_MS = 30 * 60000, PAGE_BACK_MS = 10 * 60000, MAX_PAGES = 3;
   function pagesOf(live, yvr, n, nowMs) {
     var delayed = yvr.filter(function (r) { return isLate(r, nowMs); }).length;
     var all = mergeColumn(live, yvr, n * MAX_PAGES + delayed, nowMs, { back: PAGE_BACK_MS });
-    var near = all.filter(function (r) { return Math.abs(r._ms - nowMs) <= BUSY_NEAR_MS; }).length;
+    var near = all.filter(function (r) { return r._ms >= nowMs - PAGE_BACK_MS && r._ms <= nowMs + BUSY_AHEAD_MS; }).length;   // one page can't hold the next half hour
     var late = all.filter(function (r) { return lateNow(r, nowMs); }).length;
-    if (near <= BUSY_ROWS && late <= n - UPCOMING_MIN) return [mergeColumn(live, yvr, n, nowMs)];
+    if (near <= n && late <= n - UPCOMING_MIN) return [mergeColumn(live, yvr, n, nowMs)];
     var pages = [];
     for (var i = 0; i < all.length; i += n) pages.push(all.slice(i, i + n));
     if (pages.length > 1 && pages[pages.length - 1].length < 3) pages.pop();   // a stub of a page isn't worth a flip
@@ -649,7 +675,7 @@
   }
   // Past its time and not marked gone: worth an ADS-B look. A row the schedule can't speak for (_unknown: its time came after
   // the copy was fetched) only counts as late once something shows it's still there.
-  function pastDue(r, nowMs) { var ago = nowMs - naiveMs(r._sched || ""); return !!r._sched && !/^(DEPART|ARRIV|SCHEDULED)/.test(r.status) && ago >= DELAYED_MS && ago <= LATE_MS; }
+  function pastDue(r, nowMs) { var ago = nowMs - naiveMs(r._sched || ""); return !!r._sched && !/^(DEPART|ARRIV|SCHEDULED|CANCEL)/.test(r.status) && ago >= DELAYED_MS && ago <= LATE_MS; }
   function isLate(r, nowMs) { return pastDue(r, nowMs) && !r._unknown; }
   function seenLate(rows, nowMs) {   // -> Promise<{callsign: aircraft}>
     var late = rows.filter(function (r) { return pastDue(r, nowMs); }).slice(-LATE_CHECK_MAX), airlines = {};
@@ -666,14 +692,36 @@
       return p;
     });
   }
-  function checkLate(rows, seen, isArr, nowMs) {
+  // Where the plane is says what happened, given the airport `ap`: on the ground here, or (for an arrival) still
+  // somewhere else = still to come, so late; a departure gone from here = departed. A plane farther off than it could
+  // have flown since its time is another leg under the same callsign, and says nothing. No position: the old rule.
+  var HERE_NM = 5, REACH_KT = 600, REACH_PAD_NM = 50, TOWARDS_DEG = 45;
+  function towards(a, ap) {
+    if (a.track == null) return false;
+    var k = Math.cos(ap.lat * Math.PI / 180), brg = Math.atan2((ap.lon - a.lon) * k, ap.lat - a.lat) * 180 / Math.PI;
+    return Math.abs(((a.track - brg) % 360 + 540) % 360 - 180) <= TOWARDS_DEG;
+  }
+  function checkLate(rows, seen, isArr, nowMs, ap) {
     return rows.map(function (r) {
       var a = pastDue(r, nowMs) && callsignsOf(r).map(function (c) { return seen[c]; }).filter(Boolean)[0];
       if (!a) return r;
-      var onGround = a.alt_baro === "ground";
-      if (isArr) return onGround ? Object.assign({}, r, { status: "ARRIVED" }) : r;
-      return onGround ? Object.assign({}, r, { _unknown: false }) : Object.assign({}, r, { status: "DEPARTED" });   // parked: it's still there
+      var onGround = a.alt_baro === "ground", d = ap && a.lat != null ? nmBetween(a, ap) : null;
+      var late = Object.assign({}, r, { _unknown: false }), mark = function (st) { return Object.assign({}, r, { status: st }); };
+      if (d == null) {
+        if (isArr) return onGround ? mark("ARRIVED") : r;
+        return onGround ? late : mark("DEPARTED");   // parked: it's still there
+      }
+      var here = d <= HERE_NM, reach = d <= REACH_PAD_NM + REACH_KT * (nowMs - naiveMs(r._sched)) / 3600000;
+      if (isArr) return onGround ? (here ? mark("ARRIVED") : late) : towards(a, ap) ? late : r;   // parked elsewhere: not left; flying away: another leg
+      if (onGround && here) return late;
+      return reach ? mark("DEPARTED") : r;
     });
+  }
+  // Callsign -> aircraft from the area fetch the board already has (parked ones too, which the live rows leave out).
+  function areaSeen() {
+    var ac = area && area.key === active.lat + "," + active.lon && area.ac;   // what liveFlights already fetched: no call of its own
+    var out = {}; (ac || []).forEach(function (a) { var c = (a.flight || "").trim(); if (c) out[c] = a; });
+    return Promise.resolve(out);
   }
 
   var yvrNos = {};      // today's YVR flight numbers from the last board fetch (the map uses them too)
@@ -681,13 +729,19 @@
   try { var bc = JSON.parse(window.localStorage.getItem("boardCodes")) || {}; if (bc.ap === active.iata) { boardCodes = bc.codes || {}; codeAt = bc.at || {}; } } catch (e) {}   // kept across reloads
   // Schedule rows [dep, arr] for the active airport: yvr.ca at home, else
   // AeroDataBox (cached; empty when unavailable, so the board runs on live data).
+  // The copy can't know what happened to a flight due after it was fetched: such a row needs evidence to be called delayed.
+  function unknownAfter(rows, rec) {
+    if (!rec.fetchedAt || rec.offsetMin == null) return rows || [];
+    var at = rec.fetchedAt + rec.offsetMin * 60000;
+    return (rows || []).map(function (r) { return r._sched && naiveMs(r._sched) > at ? Object.assign({}, r, { _unknown: true }) : r; });
+  }
   function scheduleRows(ap) {
     if (ap.iata === YVR.iata && cfg().yvrApi) return Promise.all([yvrFetch("D"), yvrFetch("A")]);
     var src = typeof window !== "undefined" && window.FlightSchedule;
     return (src ? src.get(ap) : Promise.resolve(null)).then(function (rec) {
       if (!rec) return [[], []];
       if (ap === active && rec.offsetMin != null && active.offsetMin !== rec.offsetMin) { active.offsetMin = rec.offsetMin; saveActive(); }
-      return [rec.dep, rec.arr];
+      return [unknownAfter(rec.dep, rec), unknownAfter(rec.arr, rec)];
     });
   }
   function getBoard() {
@@ -695,14 +749,15 @@
     return Promise.all([scheduleRows(ap), liveFlights()])
       .then(function (res) {
         var rows = res[0][0].concat(res[0][1]);
-        return seenLate(rows, localNowMs()).catch(function () { return {}; }).then(function (seen) { return [res, seen]; });
+        return Promise.all([areaSeen(), seenLate(rows, localNowMs()).catch(function () { return {}; })])
+          .then(function (s2) { return [res, Object.assign(s2[0], s2[1])]; });
       })
       .then(function (both) {
         var res = both[0], seen = both[1];
         if (ap !== active) return Promise.reject("airport changed");   // switched mid-fetch: drop it
-        var nowMs = localNowMs(), depYvr = checkLate(res[0][0], seen, false, nowMs), arrYvr = checkLate(res[0][1], seen, true, nowMs);
+        var nowMs = localNowMs(), depYvr = checkLate(res[0][0], seen, false, nowMs, ap), arrYvr = checkLate(res[0][1], seen, true, nowMs, ap);
         res = [depYvr, arrYvr, res[1]];
-        var nos = function (rows) { var o = {}; rows.forEach(function (r) { if (r.flightNo) o[r.flightNo] = true; }); return o; };
+        var nos = function (rows) { var o = {}; rows.forEach(function (r) { if (r.flightNo && r._sched && !/^CANCEL/.test(r.status)) (o[r.flightNo] = o[r.flightNo] || []).push(r._sched); }); return o; };
         var dn = nos(depYvr), an = nos(arrYvr);
         heldRows[ap.iata] = { dep: depYvr, arr: arrYvr };   // the tracker reads YVR's (not in localStorage) from here
         yvrNos = Object.assign({}, dn, an);
@@ -924,10 +979,38 @@
     };
     return { dep: pick("dep", route && route.origin), arr: pick("arr", route && route.dest) };
   }
-  function flightTimes(query, route, cs) {
+  // A plane at an airport (on the ground there, or low beside it) is that airport's flight, whatever adsbdb's route says
+  // (it often has the next leg): its row in that airport's schedule, the arrival or departure due nearest now. Same
+  // number, callsign, or the same digits (AC1815 flies as ROU1815). -> {dep, arr} with the far end from its row, or null.
+  var AT_BACK_MS = 3 * 3600000, AT_AHEAD_MS = 3 * 3600000;
+  function endsAt(at, names, cs, held, nowMs) {
+    var rec = held[at];
+    if (!rec) return null;
+    var digits = names.map(function (n) { return (/^[A-Z0-9]{2}(\d+)$/.exec(n) || [])[1]; }).filter(Boolean);
+    var exact = function (r) { return (r.flightNo && names.indexOf(r.flightNo) >= 0) || (cs && r.callSign === cs); };
+    var hit = function (r) { return exact(r) || digits.indexOf((/^[A-Z0-9]{2}(\d+)$/.exec(r.flightNo || "") || [])[1]) >= 0; };
+    var best = null;
+    ["arr", "dep"].forEach(function (side) {
+      (rec[side] || []).forEach(function (r) {
+        if (!r._sched || !hit(r) || /^CANCEL/.test(r.status)) return;
+        var dt = naiveMs(r._sched) - nowMs;
+        if (dt < -AT_BACK_MS || dt > AT_AHEAD_MS) return;
+        var k = Math.abs(dt) + (exact(r) ? 0 : 1e12);   // the same number beats the same digits
+        if (!best || k < best.dt) best = { side: side, r: r, dt: k };
+      });
+    });
+    if (!best) return null;
+    var here = Object.assign({ at: at }, best.r), far = (held[best.r.code] || {})[best.side === "arr" ? "dep" : "arr"] || [];
+    var there = far.filter(function (r) { return r.flightNo === best.r.flightNo; })[0];
+    there = there ? Object.assign({ at: best.r.code }, there) : { at: best.r.code, flightNo: best.r.flightNo, city: "" };
+    return best.side === "arr" ? { dep: there, arr: here } : { dep: here, arr: there };
+  }
+  function flightTimes(query, route, cs, at) {
     var st = null; try { st = window.localStorage; } catch (e) {}
-    var names = [query, route && route.iata].filter(Boolean);
-    var ends = findEnds(names, cs, route, heldSchedules(st));
+    var names = [query, route && route.iata].filter(Boolean), held = heldSchedules(st);
+    var here = at && endsAt(at, names, cs, held, at === active.iata ? localNowMs() : held[at] && held[at].offsetMin != null ? Date.now() + held[at].offsetMin * 60000 : localNowMs());
+    if (here) return Promise.resolve(here);
+    var ends = findEnds(names, cs, route, held);
     if ((ends.dep && ends.arr) || !window.FlightSchedule) return Promise.resolve(ends);
     return window.FlightSchedule.flightLegs(cs, route && route.origin).then(function (l) {
       return { dep: ends.dep || (l && l.dep), arr: ends.arr || (l && l.arr) };
@@ -1243,7 +1326,9 @@
     // A flight whose time came after the schedule copy was fetched can't be called delayed without evidence (parked).
     var unk = [{ flightNo: "K1", status: "ON TIME", _sched: iso(-30), _unknown: true }, { flightNo: "K2", status: "ON TIME", _sched: iso(-31) }, { flightNo: "K3", status: "ON TIME", _sched: iso(20) }];
     var um = mergeColumn([], unk, 10, NOW);
-    assert.strictEqual(um.filter(function (r) { return r.flightNo === "K1"; })[0].status, "ON TIME", "no evidence: not marked delayed");
+    assert.strictEqual(um.filter(function (r) { return r.flightNo === "K1"; })[0].status, "", "no evidence: not marked delayed, nor on time");
+    var rec = { fetchedAt: Date.UTC(2026, 11, 11, 23, 0), offsetMin: -420 };   // 16:00 local
+    assert.deepStrictEqual(unknownAfter([{ _sched: "2026-12-11T15:50:00" }, { _sched: "2026-12-11T16:10:00" }], rec).map(function (r) { return !!r._unknown; }), [false, true]);
     assert.strictEqual(um.filter(function (r) { return r.flightNo === "K2"; })[0].status, "DELAYED");
     assert.strictEqual(checkLate([{ flightNo: "AC1", status: "ON TIME", _sched: iso(-30), _unknown: true }], { ACA1: { alt_baro: "ground" } }, false, NOW)[0]._unknown, false, "parked: evidence");
 
@@ -1348,7 +1433,7 @@
     assert.strictEqual(classify([rolled], {}, {}, "DUB", 60000).arr[0].phase, "ARRIVED");   // still an arrival once down
     var outb = { a: { alt_baro: 4000, baro_rate: 1800, dst: 8, hex: "4cb" }, cs: "RYR1", route: { origin: "DUB", dest: "STN", iata: "FR1" } };
     assert.strictEqual(classify([outb], {}, {}, "DUB", 0).dep.length, 1);
-    var cl = classify([stale], {}, { AC119: true }, "YVR", T0 + 3600000);
+    var cl = classify([stale], {}, { AC119: ["2026-12-11T20:40:00"] }, "YVR", T0 + 3600000);
     assert.strictEqual(cl.arr.length, 1); assert.strictEqual(cl.arr[0].alt, "2750FT"); assert.strictEqual(cl.arr[0].place, "");
     assert.strictEqual(classify([stale], {}, {}, "YVR", T0 + 3600000).arr.length, 0);              // not on YVR's lists: not ours
     assert.strictEqual(withAirline("3328", "WS"), "WS3328"); assert.strictEqual(withAirline("AC1", "AC"), "AC1");
@@ -1356,11 +1441,11 @@
     var qx = { a: { alt_baro: 3500, baro_rate: -900, lat: 49.0, lon: -123.0, track: 330, hex: "qx1" }, cs: "QXE2262", route: { iata: "QX2262", origin: "RDM", dest: "SEA" } };
     assert.strictEqual(sameNumber("QX2262", { AS2262: true, AS262: true }), "AS2262");
     assert.strictEqual(sameNumber("QX2262", { AS12262: true }), "");
-    assert.strictEqual(classify([qx], {}, { AS2262: true }, "YVR", 0).arr[0].iata, "QX2262", "AS-numbered on YVR's list");
+    assert.strictEqual(classify([qx], {}, { AS2262: ["1970-01-01T00:10:00"] }, "YVR", 0).arr[0].iata, "QX2262", "AS-numbered on YVR's list");
     assert.strictEqual(classify([qx], {}, {}, "YVR", 0).arr.length, 1, "unlisted, but descending toward YVR");
     assert.strictEqual(classify([Object.assign({}, qx, { a: Object.assign({}, qx.a, { track: 150 }) })], {}, {}, "YVR", 0).arr.length, 0, "heading away");
     assert.strictEqual(pathOf({ alt_baro: 3000, baro_rate: 1500, lat: 49.25, lon: -123.0, track: 90 }, { lat: 49.195, lon: -123.18 }), "dep");
-    var both = classify([stale], { AC119: true }, { AC119: true }, "YVR", T0 + 3600000);           // through flight: descending -> arr
+    var both = classify([stale], { AC119: ["2026-12-11T21:30:00"] }, { AC119: ["2026-12-11T20:40:00"] }, "YVR", T0 + 3600000);   // through flight: the leg due now
     assert.strictEqual(both.arr.length, 1); assert.strictEqual(both.dep.length, 0);
 
     // Registration callsign + operator: pairs with that carrier's row nearest now.
@@ -1432,6 +1517,78 @@
     assert.strictEqual(inArea({ lat: 49.2, lon: -123.2 }, 40, yvr), true, "local view: shared area");
     assert.strictEqual(inArea({ lat: 49.2, lon: -123.2 }, 170, yvr), false, "region view outgrows it");
     assert.strictEqual(inArea({ lat: 52.1, lon: -3 }, 40, yvr), false, "far away");
+    // Audit repros (Dublin, YYZ): overflights, another airline's number, first come first served, one number on two planes.
+    var DUB = "2026-12-11T", over = function (cs, iata, o, d, alt) { return { a: { alt_baro: alt, baro_rate: 0, dst: 30, hex: cs }, cs: cs, route: { iata: iata, origin: o, dest: d } }; };
+    var t0 = naiveMs(DUB + "05:47:00");
+    assert.strictEqual(classify([over("DAL256", "DL256", "BOS", "AMS", 39000)], {}, { FR256: [DUB + "08:05:00"] }, "DUB", t0).arr.length, 0, "DAL256 overflight isn't FR256");
+    assert.strictEqual(classify([over("TOM143", "BY143", "VRA", "MAN", 37000)], {}, { FR143: [DUB + "05:50:00"] }, "DUB", t0).arr.length, 0, "cruising over: not an arrival");
+    assert.strictEqual(classify([over("DAL10", "DL10", "MSP", "LHR", 36000)], { DL10: [DUB + "05:40:00"] }, {}, "DUB", t0).dep.length, 0, "DAL10 overflight isn't a departure");
+    assert.strictEqual(classify([over("ACA9", "AC9", "YYZ", "YYC", 9000)], {}, { AC9: [DUB + "09:30:00"] }, "DUB", t0).arr.length, 0, "listed, but hours away");
+    var lowArr = over("ACA9", "AC9", "YYZ", "YYC", 9000);
+    assert.strictEqual(classify([lowArr], {}, { AC9: [DUB + "06:00:00"] }, "DUB", t0).arr[0].hint, "AC9", "listed and due: stale route, still ours");
+    var yyz = [{ flightNo: "AC118", code: "YUL", status: "ON TIME", dir: "dep", callSign: "ACA118", _sched: iso(0) },
+               { flightNo: "AC120", code: "YUL", status: "ON TIME", dir: "dep", callSign: "ACA120", _sched: iso(20) }];
+    var fc = mergeColumn([{ iata: "5X999", flightNo: "5X999", cs: "UPS999", place: "YUL", phase: "ASCEND", alt: "3000FT", hex: "c1" },
+                          { iata: "AC118", flightNo: "AC118", cs: "ACA118", place: "YUL", phase: "ASCEND", alt: "2000FT", hex: "c2" }], yyz, 10, NOW);
+    var byHex = {}; fc.forEach(function (r) { if (r._hex) byHex[r._hex] = r.flightNo; });
+    assert.deepStrictEqual(byHex, { c1: "5X999", c2: "AC118" }, "the cargo plane takes nobody's flight");
+    assert.strictEqual(fc.filter(function (r) { return r.flightNo === "AC120"; })[0]._live, false, "AC120 stays a schedule row");
+    var ws = mergeColumn([{ iata: "UA1123", flightNo: "UA1123", cs: "UAL1123", place: "ANC", phase: "DESCEND", alt: "5000FT", hex: "u1" }],
+                         [{ flightNo: "WS1123", code: "YYC", status: "ON TIME", dir: "arr", _sched: iso(10) }], 10, NOW);
+    assert.strictEqual(ws.filter(function (r) { return r._hex === "u1"; })[0].flightNo, "UA1123", "another airline's number doesn't take WS1123");
+    var two = mergeColumn([{ iata: "AC8", flightNo: "AC8", cs: "ACA8", phase: "DESCEND", alt: "5000FT", hex: "p1" },
+                           { iata: "AC8", flightNo: "AC8", cs: "ACA8X", phase: "DESCEND", alt: "9000FT", hex: "p2" }], [], 10, NOW);
+    assert.deepStrictEqual(two.map(function (r) { return r.flightNo; }).sort(), ["AC8", "ACA8X"], "one number, two planes: the second keeps its callsign");
+    var exactWins = mergeColumn([{ iata: "EI1MN", flightNo: "EI1MN", place: "BOS", phase: "ASCEND", alt: "3000FT", hex: "e1" },
+                                 { iata: "EI126", flightNo: "EI126", place: "BOS", phase: "ASCEND", alt: "2000FT", hex: "e2" }],
+                                [{ flightNo: "EI126", code: "BOS", status: "ON TIME", dir: "dep", _sched: iso(-5) }], 10, NOW);
+    assert.strictEqual(exactWins.filter(function (r) { return r._hex === "e2"; })[0].flightNo, "EI126", "an exact number beats a route guess, whatever the order");
+    var cx = mergeColumn([], [{ flightNo: "X9", status: "CANCELLED", _sched: iso(-40) }], 10, NOW)[0];
+    assert.ok(cx.status === "CANCELLED" && !isLate({ flightNo: "X9", status: "CANCELLED", _sched: iso(-40) }, NOW), "cancelled is never late");
+    var taxiIn = { a: { alt_baro: "ground", gs: 16, dst: 0.8, hex: "r1" }, cs: "ROU1815", route: { iata: "RV1815", origin: "YYZ", dest: "YQB" } };
+    var yz = naiveMs("2026-12-18T01:27:00"), ti = classify([taxiIn], {}, { AC1815: ["2026-12-18T01:25:00"] }, "YYZ", yz);
+    assert.ok(ti.dep.length === 0 && ti.arr[0].hint === "AC1815", "the next leg's route doesn't make a taxiing arrival a departure");
+    assert.strictEqual(classify([taxiIn], { RV1815: ["2026-12-18T01:40:00"] }, { AC1815: ["2026-12-18T01:25:00"] }, "YYZ", yz).dep.length, 1, "listed both ways: the route stands");
+    heldRows.YYZ = { dep: [{ flightNo: "AC1816", code: "YQB", _sched: iso(20) }], arr: [{ flightNo: "AC1815", code: "CUN", city: "Cancún", time: "01:25", _sched: iso(-3) }] };
+    var ea = endsAt("YYZ", ["RV1815"], "ROU1815", heldRows, NOW);
+    assert.ok(ea && ea.arr.at === "YYZ" && ea.arr.flightNo === "AC1815" && ea.dep.at === "CUN", "taxiing in at YYZ: the Cancún arrival, not adsbdb's next leg");
+    assert.strictEqual(endsAt("YYZ", ["DL5066"], "", heldRows, NOW), null, "not this airport's flight: nothing");
+    delete heldRows.YYZ;
+    var gf = { a: { alt_baro: 19375, baro_rate: 2200, dst: 40, lat: 1.7, lon: 103.6, track: 320, hex: "gf" }, cs: "GFA165", route: { iata: "GF165", origin: "BAH", dest: "SIN" } };
+    var sinAp = active; active = { iata: "SIN", lat: 1.35, lon: 103.99 };
+    var gc = classify([gf], {}, { GF165: [iso(-110)] }, "SIN", NOW); active = sinAp;
+    active = { iata: "SIN", lat: 1.35, lon: 103.99 };
+    var lvl = classify([Object.assign({}, gf, { a: Object.assign({}, gf.a, { baro_rate: 0, alt_baro: 22000, dst: 45, hex: "gf2" }) })], {}, { GF165: [iso(-110)] }, "SIN", NOW);
+    var dw = classify([{ a: { alt_baro: 4000, baro_rate: 0, dst: 12, lat: 1.45, lon: 104.1, track: 40, hex: "dw" }, cs: "SIA1", route: { iata: "SQ1", origin: "SFO", dest: "SIN" } }], {}, {}, "SIN", NOW);
+    active = sinAp;
+    assert.ok(lvl.dep.some(function (r) { return r.hex === "gf2"; }), "level at 22,000 ft heading away: leaving");
+    assert.ok(dw.arr.some(function (r) { return r.hex === "dw"; }), "a downwind leg at 4,000 ft is still an arrival");
+    var mine = function (l) { return l.filter(function (r) { return r.hex === "gf"; }).length; };
+    assert.ok(mine(gc.arr) === 0 && mine(gc.dep) === 1, "climbing away from SIN: not the arrival it landed as");
+    assert.strictEqual(mergeColumn([{ iata: "GF165", flightNo: "GF165", phase: "DESCEND", alt: "9000FT", hex: "g2" }], [{ flightNo: "GF165", status: "ARRIVED", dir: "arr", _sched: iso(-110) }], 10, NOW)
+      .filter(function (r) { return r._hex === "g2"; })[0].time, "", "an airborne plane doesn't take a row that already landed");
+    var hub = []; for (var hb = 0; hb < 24; hb++) hub.push({ flightNo: "H" + hb, status: "ON TIME", _sched: iso(-8 + hb * 2) });
+    assert.ok(pagesOf([], hub, 10, NOW).length > 1, "a 10-row page covering under half an hour: paged");
+    // Position decides what a found callsign means.
+    var here = { lat: 53.42, lon: -6.27 }, due = [{ flightNo: "EI1", callSign: "EIN1", status: "ON TIME", _sched: iso(-30) }];
+    var at = function (lat, lon, alt) { return { EIN1: { lat: lat, lon: lon, alt_baro: alt } }; };
+    assert.strictEqual(checkLate(due, at(53.421, -6.27, "ground"), false, NOW, here)[0]._unknown, false, "parked here: still here, late");
+    assert.strictEqual(checkLate(due, at(53.6, -6.0, 12000), false, NOW, here)[0].status, "DEPARTED", "climbing away: departed");
+    assert.strictEqual(checkLate(due, at(40.6, -73.8, 35000), false, NOW, here)[0].status, "ON TIME", "over the Atlantic 30 min after its time: another leg");
+    assert.strictEqual(checkLate(due, at(53.421, -6.27, "ground"), true, NOW, here)[0].status, "ARRIVED", "an arrival down here");
+    var away = { EIN1: { lat: 52, lon: -9, alt_baro: 30000, track: 250 } }, toward = { EIN1: { lat: 52, lon: -9, alt_baro: 30000, track: 60 } };
+    assert.strictEqual(checkLate(due, away, true, NOW, here)[0]._unknown, undefined, "flying away from us: its next leg, says nothing");
+    assert.strictEqual(checkLate(due, toward, true, NOW, here)[0]._unknown, false, "inbound: still to come, late");
+    var tdep = { a: { alt_baro: 6000, baro_rate: -900, dst: 15, hex: "tt" }, cs: "RYR9", route: { iata: "FR9", origin: "STN", dest: "BCN" } };
+    var turnedArr = classify([tdep], { FR9: [DUB + "05:40:00"] }, {}, "DUB", t0).arr[0];
+    assert.ok(turnedArr && turnedArr.hint === "", "a turned plane is an arrival, without the departure's number");
+    var inbound = checkLate(due, at(51.47, -0.45, "ground"), true, NOW, here)[0];
+    assert.ok(inbound.status === "ON TIME" && inbound._unknown === false, "an arrival still at its origin: late, with evidence");
+    // Departed memory is per airport and direction: a switch, or a through flight's other leg, doesn't inherit it.
+    var leg = [{ flightNo: "WN1234", time: "10:00", status: "ON TIME", dir: "dep", _sched: iso(10) }];
+    mergeColumn([{ iata: "WN1234", flightNo: "WN1234", phase: "ASCEND", alt: "900FT", actualMs: NOW - 60000 }], leg, 10, NOW, { ap: "AAA" });
+    assert.strictEqual(mergeColumn([], leg, 10, NOW + 20 * 60000, { ap: "AAA" })[0].status, "DEPARTED");
+    assert.strictEqual(mergeColumn([], [Object.assign({}, leg[0], { _sched: iso(30) })], 10, NOW + 20 * 60000, { ap: "BBB" })[0].status, "ON TIME", "another airport's WN1234");
     console.log("api.js self-check passed");
   }
 })();
