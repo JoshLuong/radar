@@ -423,6 +423,16 @@
     var k = Math.cos(ap.lat * Math.PI / 180), brg = Math.atan2((ap.lon - a.lon) * k, ap.lat - a.lat) * 180 / Math.PI;
     return Math.abs(((a.track - brg) % 360 + 540) % 360 - 180) > 90;
   }
+  var portIdx = null;   // IATA -> [lat, lon], from the map's airport lists (loaded after this file)
+  function portLL(iata) {
+    if (!iata) return null;
+    if (!portIdx && typeof window !== "undefined") {
+      portIdx = {};
+      [window.FLIGHT_FIELDS, window.FLIGHT_PORTS].forEach(function (l) { (l || []).forEach(function (p) { if (p[0]) portIdx[p[0]] = [p[2], p[3]]; }); });
+      if (!Object.keys(portIdx).length) { portIdx = null; return null; }
+    }
+    return (portIdx && portIdx[iata]) || null;
+  }
   function cruising(a) { return a.alt_baro >= CRUISE_FT && Math.abs(a.baro_rate || 0) < 500; }   // high and level: passing over
   function classify(resolved, depNos, arrNos, iata, now) {
     var dep = [], arr = [];
@@ -469,7 +479,7 @@
         cs: x.cs,
         hex: x.a.hex,
         dir: isDep ? "dep" : "arr",
-        dst: x.a.dst,
+        dst: x.a.dst, lat: x.a.lat, lon: x.a.lon,
         place: route && !viaYvr ? (route.origin === iata ? route.dest : route.origin) : "",
         hint: hint || "",                           // the schedule number classify placed it by (route said elsewhere)
         carrier: x.carrier || "",
@@ -508,6 +518,16 @@
     //  4 same airline to the same other end (Aer Lingus flies EI126 as "EI1MN"), 5 another airline to the same other end
     //  within CODESHARE_MS (Jazz "QK320" for Air Canada "AC8320"), 6 registration callsign: that carrier's row nearest now.
     var CODESHARE_MS = 30 * 60000, NEAR_MS = 90 * 60000;
+    // 4.5: the data disagree (no listed callsign, adsbdb's route says elsewhere: coded callsigns like RYR70EN get other days' routes).
+    // Same airline, near its time, and the plane is out the way that row's other end lies (15+ nm out, within BEARING_DEG).
+    var here = active, BEARING_DEG = 35, BEARING_NM = 15;
+    function sameWay(lr, r) {
+      var to = portLL(r.code);
+      if (!to || lr.lat == null || !(lr.dst >= BEARING_NM) || !here || here.lat == null) return false;
+      var k = Math.cos(here.lat * Math.PI / 180);
+      var b = function (lat, lon) { return Math.atan2((lon - here.lon) * k, lat - here.lat) * 180 / Math.PI; };
+      return Math.abs(((b(lr.lat, lr.lon) - b(to[0], to[1])) % 360 + 540) % 360 - 180) <= BEARING_DEG;
+    }
     function candidates(lr) {
       var settled = function (y) {   // the schedule says that leg is done. Its DEPARTED is off the gate: a plane taxiing out still takes a recent one
         return lr._roll ? lr.phase === "DEPARTING" && /^DEPART/.test(y.status) && !(Math.abs(naiveMs(y._sched || "") - nowMs) < NEAR_MS) : lr.phase !== "ARRIVED" && /^ARRIV/.test(y.status);
@@ -528,6 +548,8 @@
           if (same && Math.abs(t - nowMs) < (waiting ? LATE_MS : NEAR_MS)) add(r, 4 + dt);
           else if (!same && !r.callSign && Math.abs(t - nowMs) < CODESHARE_MS) add(r, 5 + dt);   // a listed callsign would have matched at 0
         }
+        if (same && !r.callSign && r.code && r.code !== lr.place && t === t && !lr._roll && t - nowMs < (lr.dir === "arr" ? 2 * 3600000 : CODESHARE_MS) && nowMs - t < NEAR_MS
+            && sameWay(lr, r)) add(r, 4.5 + dt);
         if (lr.carrier && r.flightNo.indexOf(lr.carrier) === 0 && Math.abs(t - nowMs) < NEAR_MS) add(r, 6 + dt);
       });
       return out;
@@ -1602,6 +1624,20 @@
     var gc2 = mergeColumn([], [{ flightNo: "FR552", status: "GATE CLOSED", dir: "dep", _sched: iso(-50) }, { flightNo: "EI564", status: "GATE CLOSED", dir: "dep", _sched: iso(-35), _unknown: false },
       { flightNo: "EI137", status: "BOARDING", dir: "dep", _sched: iso(5) }], 10, NOW).map(function (r) { return r.status; });
     assert.deepStrictEqual(gc2, ["", "DELAYED", "BOARDING"], "GATE CLOSED 50 min on: blank unless ADS-B says it's still here");
+    // Coded callsigns, adsbdb wrong (today's DUB): the plane out the way the row's other end lies takes it.
+    var dubAp = active; active = { iata: "DUB", lat: 53.4213, lon: -6.2701 };
+    portIdx = { MAN: [53.354, -2.275], IST: [41.275, 28.752], BCN: [41.297, 2.078], PFO: [34.718, 32.486], NCE: [43.658, 7.216], BIO: [43.301, -2.911] };
+    var dubRows = [{ flightNo: "TK1978", code: "IST", city: "Istanbul", time: "16:35", status: "GATE CLOSED", dir: "dep", _sched: iso(-50) },
+      { flightNo: "EI564", code: "BCN", city: "Barcelona", time: "16:45", status: "GATE CLOSED", dir: "dep", _sched: iso(-40) }];
+    var thy = { iata: "TK2YX", flightNo: "TK2YX", cs: "THY2YX", dir: "dep", place: "BIO", phase: "ASCEND", alt: "27600FT", hex: "thy", lat: 53.411, lon: -3.594, dst: 96, _climb: { alt: 27600, vr: 768 } };
+    var ein = { iata: "EI5TG", flightNo: "EI5TG", cs: "EIN5TG", dir: "dep", place: "NCE", phase: "ASCEND", alt: "28600FT", hex: "ein", lat: 52.223, lon: -5.248, dst: 78, _climb: { alt: 28600, vr: 832 } };
+    var dm = mergeColumn([thy, ein], dubRows, 10, NOW, { ap: "DUB" });
+    assert.deepStrictEqual(dm.filter(function (r) { return r._hex; }).map(function (r) { return r.flightNo + " " + r.time; }), ["TK1978 16:35", "EI564 16:45"], "heading the way of IST / BCN: those rows");
+    var west = Object.assign({}, thy, { hex: "w", lat: 53.6, lon: -8.9, dst: 95 });
+    assert.ok(mergeColumn([west], dubRows.slice(0, 1), 10, NOW, { ap: "DUB" })[0].flightNo !== "TK1978", "out west of Dublin: not the Istanbul flight");
+    var listed = [Object.assign({}, dubRows[0], { callSign: "THY7AB" })];
+    assert.ok(mergeColumn([thy], listed, 10, NOW, { ap: "DUB" }).every(function (r) { return r.flightNo !== "TK1978" || !r._hex; }), "a row with its own callsign isn't taken by direction");
+    portIdx = null; active = dubAp;
     var calm = hub.filter(function (r, k) { return k % 3 === 0; });
     assert.strictEqual(pagesOf([], calm, 10, NOW).length, 1);
     assert.ok(pagesOf([], hub, 10, NOW, true).length > 1 && pagesOf([], hub.slice(0, 15), 10, NOW, true).length > 1, "paged a moment ago: stays paged");
