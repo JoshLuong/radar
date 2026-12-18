@@ -468,6 +468,8 @@
         flightNo: codeOf(route, x.cs),
         cs: x.cs,
         hex: x.a.hex,
+        dir: isDep ? "dep" : "arr",
+        dst: x.a.dst,
         place: route && !viaYvr ? (route.origin === iata ? route.dest : route.origin) : "",
         hint: hint || "",                           // the schedule number classify placed it by (route said elsewhere)
         carrier: x.carrier || "",
@@ -539,6 +541,14 @@
     // Format live rows; each keeps a time sort key so the whole column can be
     // ordered chronologically (like a real board), not split into blocks.
     var shown = {}, live = [], ap = (opts && opts.ap) || active.iata;
+    // No row to give it a time: an estimate from ADS-B. Up from here at ~2000 ft/min; inbound at its ground speed.
+    var CLIMB_FPM = 2000;
+    function guessMs(lr) {
+      var c = lr._climb;
+      if (lr.dir === "dep" && c && c.alt > 0) return nowMs - Math.min(30, c.alt / CLIMB_FPM) * 60000;
+      if (lr.dir === "arr" && c && c.gs > 50 && lr.dst != null) return nowMs + Math.min(90, lr.dst / c.gs * 60) * 60000;
+      return nowMs;
+    }
     liveRows.forEach(function (lr, i) {
       var y = matchOf[i] || null;
       if (!y && (lr.carrier || lr.hint)) return;   // registration callsign we can't place, or placed by a number no row now takes: skip
@@ -548,7 +558,7 @@
       if (y && lr.actualMs) seenDone[sk] = { ms: lr.actualMs, arr: lr.phase === "ARRIVED" };
       else if (y && y.dir === "dep" && !lr._roll && !seenDone[sk]) seenDone[sk] = { ms: nowMs, arr: false };   // seen airborne: it left, whenever
       live.push({
-        time: lr.actualMs ? clockOf(lr.actualMs) : (y ? y.time : ""),   // actual touchdown/takeoff if seen
+        time: lr.actualMs ? clockOf(lr.actualMs) : y ? y.time : clockOf(guessMs(lr)),   // actual touchdown/takeoff if seen
         flightNo: no,
         city: y ? y.city : (CITY_BY_IATA[lr.place] || lr.place),  // name if known, else code
         status: ((lr.phase || "") + " " + (lr.alt || "")).trim(),   // live: phase + altitude
@@ -556,7 +566,7 @@
         _climb: lr._climb || null,   // lets the board tick the altitude between refreshes
         _roll: lr._roll || null,     // departure on the ground: the board polls its ground speed
         _hex: lr.hex,                // the map labels this aircraft with the board's code
-        _ms: lr.actualMs || ((y && y._sched) ? naiveMs(y._sched) : nowMs)  // unmatched live -> now
+        _ms: lr.actualMs || ((y && y._sched) ? naiveMs(y._sched) : guessMs(lr))
       });
       shown[no] = true;
     });
@@ -1571,16 +1581,20 @@
     var mine = function (l) { return l.filter(function (r) { return r.hex === "gf"; }).length; };
     assert.ok(mine(gc.arr) === 0 && mine(gc.dep) === 1, "climbing away from SIN: not the arrival it landed as");
     assert.strictEqual(mergeColumn([{ iata: "GF165", flightNo: "GF165", phase: "DESCEND", alt: "9000FT", hex: "g2" }], [{ flightNo: "GF165", status: "ARRIVED", dir: "arr", _sched: iso(-110) }], 10, NOW)
-      .filter(function (r) { return r._hex === "g2"; })[0].time, "", "an airborne plane doesn't take a row that already landed");
+      .filter(function (r) { return r._hex === "g2"; })[0].time, clockOf(NOW), "an airborne plane doesn't take a row that already landed");
     var hub = []; for (var hb = 0; hb < 24; hb++) hub.push({ flightNo: "H" + hb, status: "ON TIME", _sched: iso(-8 + hb * 2) });
     assert.ok(pagesOf([], hub, 10, NOW).length > 1, "a 10-row page covering under half an hour: paged");
     var taxi = function (no, hex) { return { iata: no, flightNo: no, phase: "DEPARTING", alt: " 9KT", _roll: { gs: 9, phase: "DEPARTING" }, hex: hex }; };
     assert.strictEqual(mergeColumn([taxi("AC1048", "t1")], [{ flightNo: "AC1048", time: "09:24", status: "DEPARTED", dir: "dep", _sched: iso(-20) }], 10, NOW)
       .filter(function (r) { return r._hex === "t1"; })[0].time, "09:24", "off the gate 20 min ago, still taxiing: its row");
     assert.strictEqual(mergeColumn([taxi("AC1048", "t2")], [{ flightNo: "AC1048", time: "05:00", status: "DEPARTED", dir: "dep", _sched: iso(-240) }], 10, NOW)
-      .filter(function (r) { return r._hex === "t2"; })[0].time, "", "a row that left hours ago isn't this taxi");
+      .filter(function (r) { return r._hex === "t2"; })[0].time, clockOf(NOW), "a row that left hours ago isn't this taxi");
     assert.strictEqual(mergeColumn([taxi("QK840", "t3")], [{ flightNo: "AC8840", callSign: "ACA8840", time: "09:35", status: "BOARDING", dir: "dep", _sched: iso(-9) }], 10, NOW)
       .filter(function (r) { return r._hex === "t3"; })[0].flightNo, "AC8840", "Jazz QK840 is Air Canada's AC8840");
+    var up = { iata: "", flightNo: "EI1TV", cs: "EIN1TV", dir: "dep", phase: "ASCEND", alt: "20000FT", hex: "u1", _climb: { alt: 20000, vr: 1500, gs: 400 } };
+    var inb = { iata: "", flightNo: "EI1WM", cs: "EIN1WM", dir: "arr", phase: "DESCEND", alt: "9000FT", hex: "u2", dst: 40, _climb: { alt: 9000, vr: -1500, gs: 240 } };
+    var guessed = mergeColumn([up, inb], [], 10, NOW);
+    assert.deepStrictEqual(guessed.map(function (r) { return r.time; }), [clockOf(NOW - 10 * 60000), clockOf(NOW + 10 * 60000)], "no row: took off ~10 min ago, lands in ~10");
     var calm = hub.filter(function (r, k) { return k % 3 === 0; });
     assert.strictEqual(pagesOf([], calm, 10, NOW).length, 1);
     assert.ok(pagesOf([], hub, 10, NOW, true).length > 1 && pagesOf([], hub.slice(0, 15), 10, NOW, true).length > 1, "paged a moment ago: stays paged");
