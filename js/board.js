@@ -827,6 +827,7 @@
       if (kbd.text.length >= kbd.opts.max || (ch === " " && (!kbd.text || / $/.test(kbd.text)))) return;
       kbd.text += ch; kbd.msg = "";
       if (kbd.opts.track && kbd.text.length === 2 && kbd.row > 0) { kbd.row = 0; kbd.col = Math.min(kbd.col, kbd.rows[0].length - 1); }   // airline done: on to the number
+      if (kbd.opts.airport && kbd.text.length === kbd.opts.max) kbd.rows.some(function (row, r) { var c = row.indexOf("ENTER"); if (c < 0) return false; kbd.row = r; kbd.col = c; kbd.x = (c + 0.5) / row.length; return true; });   // a full code: on to ENTER
     }
     function trackEnter(q) {
       kbd.msg = "SEARCHING"; renderKbd();
