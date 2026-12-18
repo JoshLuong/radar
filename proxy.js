@@ -11,8 +11,18 @@ const ROUTES = [
 // AeroDataBox is a 400-unit/month account (2 per call) shared by every visitor, so its answers are kept for all of them:
 // one copy per airport (any window) or per flight, TTL below. Each key is used until AeroDataBox says it's out; then the next.
 // env.cache = { get(key), set(key, value) } (Netlify Blobs in the function, a file in dev-web.mjs).
-// An airport's copy is also stale once under LEFT of its window is still ahead (the client asks for now-2h .. now+10h, BACK behind).
-const LEFT = 3 * 3600e3, BACK = 2 * 3600e3;
+// An airport's copy is refetched only when it runs short (same rule as js/schedule.js): under LEFT of its window still ahead and under
+// FULL flights ahead either way, or under MIN_LEFT ahead whatever the count, or older than AP_TTL. The client asks for now-2h .. now+10h, BACK behind.
+const LEFT = 3 * 3600e3, MIN_LEFT = 3600e3, FULL = 30, AP_TTL = 12 * 3600e3, BACK = 2 * 3600e3;
+const aheadTimes = (body) => { try { const j = JSON.parse(body), t = (l) => (l || []).filter((f) => !/^Cancel/.test(f.status || "")).map((f) => Date.parse(((f.movement || {}).scheduledTime || {}).utc || "")).filter((x) => x === x); return { dep: t(j.departures), arr: t(j.arrivals) }; } catch (e) { return null; } };
+const runsShort = (e, now) => {
+  if (!e.until) return false;
+  const left = e.until - now;
+  if (left < MIN_LEFT) return true;
+  if (left >= LEFT) return false;
+  if (!e.ahead) return true;   // an older entry: no counts kept
+  return Math.min(...["dep", "arr"].map((d) => e.ahead[d].filter((t) => t > now).length)) < FULL;
+};
 const TTL = 8 * 3600e3, FREE_TTL = 7 * 24 * 3600e3, MISS_TTL = 3600e3, STALE = 48 * 3600e3, UNITS = 2;
 const ADB = ROUTES.find(([p]) => p === "/adb/");
 const PEL = ROUTES.find(([p]) => p === "/pelyr/"), PEL_TTL = 60e3, PEL_STALE = 15 * 60e3, PEL_PER_MIN = 2;   // Pelyr free plan: 2 requests a minute for the whole account
@@ -55,7 +65,7 @@ async function adb(req, env, u) {
   const free = u.pathname.startsWith("/adb/health/");   // AeroDataBox's free tier (airport coverage): no units, kept a week
   const ap = /^\/adb\/flights\/airports\/(?:iata|icao)\/([A-Za-z0-9]+)\//.exec(u.pathname);
   const key = ap ? "ap:" + ap[1].toUpperCase() : "p:" + u.pathname + u.search, now = Date.now();
-  const hit = await env.cache.get(key), fresh = hit && now - hit.at < hit.ttl && !(hit.until && hit.until - now < LEFT);
+  const hit = await env.cache.get(key), fresh = hit && now - hit.at < hit.ttl && !runsShort(hit, now);
   if (fresh) return reply(hit, "hit");
   const stale = hit && now - hit.at < STALE ? () => reply(hit, "stale") : null;
   const b = (await env.cache.get("budget")) || {};
@@ -74,7 +84,9 @@ async function adb(req, env, u) {
     if (up.ok || up.status === 404) {
       const rl = {}; up.headers.forEach((v, k) => { if (/ratelimit/i.test(k)) rl[k] = v; });
       const w = ap && /\/([0-9T:-]{16})\/([0-9T:-]{16})(?:\?|$)/.exec(u.pathname + u.search), span = w ? Date.parse(w[2] + "Z") - Date.parse(w[1] + "Z") : NaN;
-      const e = { at: now, ttl: up.ok ? (free ? FREE_TTL : TTL) : MISS_TTL, status: up.status, type: up.headers.get("content-type") || "application/json", body: await up.text(), rl, until: span > 0 ? now + span - BACK : null };
+      const body = await up.text();
+      const e = { at: now, ttl: up.ok ? (free ? FREE_TTL : ap ? AP_TTL : TTL) : MISS_TTL, status: up.status, type: up.headers.get("content-type") || "application/json", body, rl, until: span > 0 ? now + span - BACK : null };
+      if (ap && up.ok) e.ahead = aheadTimes(body);
       await env.cache.set(key, e);
       return reply(e, "miss");
     }

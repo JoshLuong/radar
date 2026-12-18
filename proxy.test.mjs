@@ -25,7 +25,7 @@ const r12 = await ask("/adb/flights/number/F12");
 assert.strictEqual(r12.status, 429); assert.strictEqual(r12.headers.get("x-adb-limit"), "1", "every key out: flagged for the board");
 calls = 9;
 assert.strictEqual((await ask("/adb/flights/number/F13")).status, 429, "both known out, nothing cached"); assert.strictEqual(calls, 9);
-db["ap:YVR"].at -= 10 * 3600e3;   // now older than the TTL
+db["ap:YVR"].at -= 13 * 3600e3;   // now older than the TTL
 const st = await ask("/adb/flights/airports/iata/YVR/a/b");
 assert.strictEqual(st.headers.get("x-adb-cache"), "stale", "out of credit: the old copy"); assert.strictEqual(st.headers.get("x-adb-limit"), "1", "and the board still says why");
 assert.strictEqual(calls, 9);
@@ -46,6 +46,12 @@ assert.ok(Math.abs(db["ap:YUL"].until - (db["ap:YUL"].at + 10 * 3600e3)) < 1000,
 db["ap:YUL"].at -= 7.5 * 3600e3; db["ap:YUL"].until -= 7.5 * 3600e3;   // 7.5 h old: inside the TTL, but 2.5 h of window left
 const c1 = calls; await ask("/adb/flights/airports/iata/YUL/x/y");
 assert.strictEqual(calls, c1 + 1, "under 3 h of window left: refetched");
+const t0 = Date.now(), busy = { at: t0 - 7.5 * 3600e3, ttl: 12 * 3600e3, status: 200, type: "application/json", body: "{}", rl: {}, until: t0 + 2.5 * 3600e3,
+  ahead: { dep: Array.from({ length: 40 }, (_, i) => t0 + i * 3e5), arr: Array.from({ length: 40 }, (_, i) => t0 + i * 3e5) } };
+db["ap:LHR"] = busy; const c2 = calls; await ask("/adb/flights/airports/iata/LHR/x/y");
+assert.strictEqual(calls, c2, "2.5 h left but 40 flights ahead each way: enough, no call");
+db["ap:LHR"] = { ...busy, until: t0 + 0.5 * 3600e3 }; await ask("/adb/flights/airports/iata/LHR/x/y");
+assert.strictEqual(calls, c2 + 1, "under an hour left: refetched whatever the count");
 const down = globalThis.fetch;
 for (const k of db.budget.keys) { delete k.left; delete k.resetAt; }
 globalThis.fetch = async () => { calls++; throw new TypeError("network"); };

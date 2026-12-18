@@ -46,8 +46,8 @@
 
   // AeroDataBox status -> board status ("" = ON TIME or DELAYED, from the revised time).
   var STATUS = {
-    Expected: "", Unknown: "", EnRoute: "", CheckIn: "CHECK-IN", Boarding: "BOARDING", GateClosed: "GATE CLOSED",
-    Departed: "DEPARTED", Approaching: "APPROACHING", Arrived: "ARRIVED", Delayed: "DELAYED",
+    Expected: "", Unknown: "", EnRoute: "", CheckIn: "", Boarding: "BOARDING", GateClosed: "GATE CLOSED",
+    Departed: "DEPARTED", Approaching: "", Arrived: "ARRIVED", Delayed: "DELAYED",
     Canceled: "CANCELLED", CanceledUncertain: "CANCELLED", Diverted: "DIVERTED"
   };
 
@@ -166,12 +166,21 @@
     return coverage(st, nowUtc, keys, f).then(function (set) { return !set || !!set[ap.icao]; });
   }
   function hasSchedule(icao) { return !icao || !covSet || !!covSet[icao]; }   // the map and the airport search offer only these
+  // Refetch only when the copy runs short: under LEFT_MS of its window and under FULL flights still ahead either way,
+  // or under MIN_LEFT_MS left whatever the count, or older than MAX_AGE_MS (delays, gates, cancellations). Same rule as proxy.js.
+  var MAX_AGE_MS = 12 * 3600000, MIN_LEFT_MS = 3600000, FULL = 30;
+  function aheadOf(rows, nowUtc, off) { return (rows || []).filter(function (r) { return r._sched && !/^CANCEL/.test(r.status) && naiveMs(r._sched) - off * 60000 > nowUtc; }).length; }
+  function due(rec, nowUtc) {
+    var age = nowUtc - rec.fetchedAt, left = rec.fetchedAt + AHEAD_MS - nowUtc, off = rec.offsetMin || 0;
+    if (age >= MAX_AGE_MS || left < MIN_LEFT_MS) return true;
+    return left < LEFT_MS && Math.min(aheadOf(rec.dep, nowUtc, off), aheadOf(rec.arr, nowUtc, off)) < FULL;
+  }
   function get(ap, deps) {
     deps = deps || {};
     var st = deps.storage !== undefined ? deps.storage : store();
     var nowUtc = deps.now != null ? deps.now : Date.now();
     var keys = keysOf(deps), rec = st ? readRec(st, ap.iata) : null;
-    if (rec && nowUtc - rec.fetchedAt < Math.min(FRESH_MS, AHEAD_MS - LEFT_MS)) return Promise.resolve(rec);
+    if (rec && !due(rec, nowUtc)) return Promise.resolve(rec);
     if (inflight[ap.iata]) return inflight[ap.iata];
     if (nowUtc - (triedAt[ap.iata] || 0) < RETRY_MS) return Promise.resolve(standIn(rec || held[ap.iata] || null, nowUtc));
     triedAt[ap.iata] = nowUtc;

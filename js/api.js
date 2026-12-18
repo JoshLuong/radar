@@ -560,8 +560,8 @@
       live.push({
         time: lr.actualMs ? clockOf(lr.actualMs) : y ? y.time : clockOf(guessMs(lr)),   // actual touchdown/takeoff if seen
         flightNo: no,
-        city: y ? y.city : (CITY_BY_IATA[lr.place] || lr.place),  // name if known, else code
-        status: ((lr.phase || "") + " " + (lr.alt || "")).trim(),   // live: phase + altitude
+        city: (y ? y.city || y.code : CITY_BY_IATA[lr.place] || lr.place) || "UNKNOWN",  // name if known, else code
+        status: lr._roll ? rollStatus(lr._roll) : ((lr.phase || "") + " " + (lr.alt || "")).trim(),   // live: phase + altitude (on the ground: speed)
         _live: true,
         _climb: lr._climb || null,   // lets the board tick the altitude between refreshes
         _roll: lr._roll || null,     // departure on the ground: the board polls its ground speed
@@ -577,9 +577,10 @@
         var d = seenDone[seenKey(ap, r.dir, r.flightNo)];
         if (d && d.arr === (r.dir === "arr") && r.status !== "DEPARTED" && r.status !== "ARRIVED")
           return { time: clockOf(d.ms), flightNo: r.flightNo, city: r.city, status: d.arr ? "ARRIVED" : "DEPARTED", _live: false, _ms: d.ms };
-        var open = !r.status || r.status === "ON TIME", late = open && isLate(r, nowMs);   // past its time and not gone
+        var gate = r.status === "BOARDING" || r.status === "GATE CLOSED";   // the copy's word when fetched: past due, only ADS-B says it's still here
+        var open = !r.status || r.status === "ON TIME" || gate, late = open && isLate(r, nowMs) && (!gate || r._unknown === false);   // past its time and not gone
         var mute = open && !late && !!r._sched && nowMs - naiveMs(r._sched) >= DELAYED_MS;   // past due, nothing to say it's still here or gone: no stale ON TIME
-        return { time: r.time, flightNo: r.flightNo, city: r.city, status: late ? "DELAYED" : mute ? "" : r.status,
+        return { time: r.time, flightNo: r.flightNo, city: r.city || r.code || "UNKNOWN", status: late ? "DELAYED" : mute ? "" : r.status,
                  _live: false, _ms: r._sched ? naiveMs(r._sched) : 0 };
       });
 
@@ -646,7 +647,7 @@
     return cl.phase + " " + ftStr(Math.max(0, Math.round(alt / 25) * 25));
   }
 
-  // On the ground: "DEPARTING  18KT" (15 tiles at 3-digit speeds), "ARRIVED 120KT";
+  // On the ground: "TAXIING  18KT", "TAKEOFF 120KT", "ARRIVED 120KT";
   // plain phase while the speed isn't known yet. With an acceleration (kt/s)
   // the speed is carried along it for up to 15s past the fix, capped near liftoff.
   var ROLL_MAX_KT = 180;
@@ -654,8 +655,10 @@
   function rollStatus(roll, now) {
     var gs = roll.gs;
     if (gs != null && roll.acc > 0 && now != null) gs = Math.max(gs, Math.min(ROLL_MAX_KT, gs + roll.acc * Math.min(15000, Math.max(0, now - roll.t)) / 1000));
-    return roll.phase + (gs == null ? "" : " " + ktStr(gs));
+    return groundWord(roll.phase, gs) + (gs == null ? "" : " " + ktStr(gs));
   }
+  var TAKEOFF_KT = 40;   // a departure on the ground: TAXIING, then TAKEOFF on its roll (internally both DEPARTING)
+  function groundWord(phase, gs) { return phase === "DEPARTING" ? (gs >= TAKEOFF_KT ? "TAKEOFF" : "TAXIING") : phase; }
 
   // Fresh altitude fixes for everything in the area, by ICAO hex: one request
   // however many planes the board is watching. -> {hex: {ground, alt, vr, gs, t}}
@@ -1374,12 +1377,13 @@
     assert.deepStrictEqual(liveState({ alt_baro: "ground", dst: 0.5, gs: 140 }, false), { phase: "DEPARTING", alt: "140KT", ground: true });   // takeoff roll
     assert.deepStrictEqual(liveState({ alt_baro: 0, dst: 0.8, gs: 15 }, false), { phase: "DEPARTING", alt: " 15KT", ground: true });         // taxiing out
     assert.strictEqual(liveState({ alt_baro: 25, baro_rate: 0, dst: 0.5, gs: 160 }, false).phase, "ASCEND");   // > 0ft: off the ground
-    assert.strictEqual(rollStatus({ gs: 145, phase: "DEPARTING" }), "DEPARTING 145KT");
-    assert.strictEqual(rollStatus({ gs: 145, phase: "DEPARTING" }).length, 15);
+    assert.strictEqual(rollStatus({ gs: 145, phase: "DEPARTING" }), "TAKEOFF 145KT");
+    assert.strictEqual(rollStatus({ gs: 12, phase: "DEPARTING" }), "TAXIING  12KT");
+    assert.strictEqual(rollStatus({ gs: 145, phase: "DEPARTING" }).length, 13);
     assert.strictEqual(rollStatus({ gs: 0, phase: "ARRIVED" }), "ARRIVED   0KT");
     assert.strictEqual(rollStatus({ gs: null, phase: "ARRIVED" }), "ARRIVED");
-    assert.strictEqual(rollStatus({ gs: 60, acc: 5, t: 0, phase: "DEPARTING" }, 4000), "DEPARTING  80KT");   // speeding up between fixes
-    assert.strictEqual(rollStatus({ gs: 150, acc: 5, t: 0, phase: "DEPARTING" }, 60000), "DEPARTING 180KT"); // capped
+    assert.strictEqual(rollStatus({ gs: 60, acc: 5, t: 0, phase: "DEPARTING" }, 4000), "TAKEOFF  80KT");   // speeding up between fixes
+    assert.strictEqual(rollStatus({ gs: 150, acc: 5, t: 0, phase: "DEPARTING" }, 60000), "TAKEOFF 180KT"); // capped
     var R = classify([{ a: { alt_baro: "ground", gs: 20, dst: 1, hex: "abc" }, cs: "ACA1", route: { origin: "YVR", dest: "YYZ", iata: "AC1" } }], {}, {}, "YVR", 0).dep[0];
     assert.strictEqual(R._roll.hex, "abc");
     assert.strictEqual(R._climb, null);
@@ -1595,6 +1599,9 @@
     var inb = { iata: "", flightNo: "EI1WM", cs: "EIN1WM", dir: "arr", phase: "DESCEND", alt: "9000FT", hex: "u2", dst: 40, _climb: { alt: 9000, vr: -1500, gs: 240 } };
     var guessed = mergeColumn([up, inb], [], 10, NOW);
     assert.deepStrictEqual(guessed.map(function (r) { return r.time; }), [clockOf(NOW - 10 * 60000), clockOf(NOW + 10 * 60000)], "no row: took off ~10 min ago, lands in ~10");
+    var gc2 = mergeColumn([], [{ flightNo: "FR552", status: "GATE CLOSED", dir: "dep", _sched: iso(-50) }, { flightNo: "EI564", status: "GATE CLOSED", dir: "dep", _sched: iso(-35), _unknown: false },
+      { flightNo: "EI137", status: "BOARDING", dir: "dep", _sched: iso(5) }], 10, NOW).map(function (r) { return r.status; });
+    assert.deepStrictEqual(gc2, ["", "DELAYED", "BOARDING"], "GATE CLOSED 50 min on: blank unless ADS-B says it's still here");
     var calm = hub.filter(function (r, k) { return k % 3 === 0; });
     assert.strictEqual(pagesOf([], calm, 10, NOW).length, 1);
     assert.ok(pagesOf([], hub, 10, NOW, true).length > 1 && pagesOf([], hub.slice(0, 15), 10, NOW, true).length > 1, "paged a moment ago: stays paged");
