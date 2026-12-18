@@ -489,13 +489,14 @@
         sep.className = "sep"; sep.textContent = " \u00b7 "; ap.className = "ap"; ap.textContent = window.FlightAPI.airport().iata;
         titleEl.appendChild(sep); titleEl.appendChild(ap);
       }
-      var ps = mode === 0 ? last.depPages : last.arrPages;
-      if (ps && ps.length > 1) {   // a busy airport's time slot: (1/3)
-        var pg = document.createElement("span");
-        pg.className = "pg"; pg.textContent = " (" + (Math.min(page[mode], ps.length - 1) + 1) + "/" + ps.length + ")";
-        titleEl.appendChild(pg);
-      }
       if (!window.FlightAPI.isHome()) { var lt = document.createElement("div"); lt.className = "lt"; localClock(lt); titleEl.appendChild(lt); }   // away from home: its local time under the title
+      var ps = mode === 0 ? last.depPages : last.arrPages;
+      if (ps && ps.length > 1) {   // a busy airport's time slots: a segment per page, pages shown lit, this one filling over its PAGE_MS
+        var bar = document.createElement("div"), cur = Math.min(page[mode], ps.length - 1);
+        bar.className = "pgbar";
+        for (var i = 0; i < ps.length; i++) { var seg = document.createElement("i"); if (i < cur) seg.className = "done"; if (i === cur) { seg.className = "on"; seg.appendChild(document.createElement("b")); } bar.appendChild(seg); }
+        titleEl.appendChild(bar); paintBar();
+      }
       flip(mode === 0 ? last.departures : last.arrivals);
     }
     var loading = false;
@@ -515,9 +516,11 @@
     // its time slots (api.js pagesOf), PAGE_MS each, then moves to the other board.
     var CYCLE_MS = cfg.refreshMs || 60000, HOLD_FT = 1000, HOLD_MAX_MS = 3 * 60000, PAGE_MS = 60000, shownAt = Date.now();
     var nextAt = 0;
+    function paintBar() { var b = titleEl.querySelector(".pgbar .on b"); if (b) b.style.width = Math.min(100, Math.max(0, (Date.now() - shownAt) / PAGE_MS * 100)) + "%"; }
     function restartCycle(held) { nextAt = Date.now() + CYCLE_MS; if (!held) shownAt = Date.now(); }   // shownAt: when this board came up (any key or flip)
     restartCycle();
     setInterval(function () {
+      if (!document.hidden && !mapOn) paintBar();
       if (document.hidden || mapOn || loading || Date.now() < nextAt) return;
       var now = Date.now(), rows = last && mode >= 0 ? (mode === 0 ? last.departures : last.arrivals) : [];
       var pages = last && mode >= 0 ? (mode === 0 ? last.depPages : last.arrPages) : null;
