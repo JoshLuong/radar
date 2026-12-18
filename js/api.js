@@ -643,11 +643,10 @@
 
   // A very busy airport (more than a page of flights between PAGE_BACK_MS ago and BUSY_AHEAD_MS ahead), or one with more delayed flights
   // than a page leaves room for, gets time slots of `n` rows: every delayed flight, then up to MAX_PAGES of what's
-  // next (a delayed-free board starts PAGE_BACK_MS back). The board flips through them.
+  // next, MAX_PAGES at most in all (a delayed-free board starts PAGE_BACK_MS back). The board flips through them.
   var BUSY_AHEAD_MS = 30 * 60000, PAGE_BACK_MS = 10 * 60000, MAX_PAGES = 3, PAGED_KEEP_MS = 10 * 60000, pagedAt = {};
   function pagesOf(live, yvr, n, nowMs, keep) {   // keep: paged a moment ago; one plane more or less doesn't fold it back
-    var delayed = yvr.filter(function (r) { return isLate(r, nowMs); }).length;
-    var all = mergeColumn(live, yvr, n * MAX_PAGES + delayed, nowMs, { back: PAGE_BACK_MS });
+    var all = mergeColumn(live, yvr, n * MAX_PAGES, nowMs, { back: PAGE_BACK_MS });   // at most MAX_PAGES: delayed first, then live, then the nearest to come; in time order
     var near = all.filter(function (r) { return r._ms >= nowMs - PAGE_BACK_MS && r._ms <= nowMs + BUSY_AHEAD_MS; }).length;   // one page can't hold the next half hour
     var late = all.filter(function (r) { return lateNow(r, nowMs); }).length;
     if (!keep && near <= n && late <= n - UPCOMING_MIN) return [mergeColumn(live, yvr, n, nowMs)];
@@ -1375,6 +1374,12 @@
     // No cap on delayed flights: all of them, in time order, then what's next.
     var dl = []; for (var q2 = 0; q2 < 14; q2++) dl.push({ flightNo: "D" + q2, status: "ON TIME", _sched: iso(-70 + q2 * 3) });
     for (var q3 = 0; q3 < 12; q3++) dl.push({ flightNo: "E" + q3, status: "ON TIME", _sched: iso(2 + q3 * 4) });
+    var many = []; for (var mq = 0; mq < 20; mq++) many.push({ flightNo: "M" + mq, status: "ON TIME", _sched: iso(-100 + mq * 4) });
+    for (var mf = 0; mf < 40; mf++) many.push({ flightNo: "F" + mf, status: "ON TIME", _sched: iso(1 + mf) });
+    var mp = pagesOf([], many, 10, NOW), mall = [].concat.apply([], mp);
+    assert.ok(mp.length <= 3, "never more than 3 pages, however many are delayed");
+    assert.strictEqual(mall.filter(function (r) { return r.status === "DELAYED"; }).length, 20, "every delayed flight kept");
+    assert.ok(mall.every(function (r, k) { return !k || mall[k - 1]._ms <= r._ms; }), "in time order across pages");
     var dpg = pagesOf([], dl, 10, NOW), dnos = [].concat.apply([], dpg).map(function (r) { return r.flightNo; });
     for (var q4 = 0; q4 < 14; q4++) assert.ok(dnos.indexOf("D" + q4) >= 0, "delayed D" + q4 + " shown, even an hour late");
     assert.ok(dnos.indexOf("E0") > dnos.indexOf("D13"), "on-time flights follow in their slot");
