@@ -38,7 +38,8 @@
     };
     var raw = window.fetch.bind(window);
     window.fetch = function (url) {
-      return raw.apply(null, arguments).then(function (r) { show(errText(url, r.status)); return r; },
+      return raw.apply(null, arguments).then(function (r) {   // x-adb-limit: our proxy is out on every AeroDataBox key (even when it still has an old copy)
+        show(r.headers && r.headers.get && r.headers.get("x-adb-limit") ? "AERODATABOX  \u00b7  LIMIT REACHED" : errText(url, r.status)); return r; },
         function (e) { if (!e || e.name !== "AbortError") show(errText(url, null)); throw e; });
     };
     window.FlightErrors = { show: show, text: errText };

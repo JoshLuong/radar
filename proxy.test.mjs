@@ -14,18 +14,21 @@ assert.strictEqual(a.headers.get("x-adb-cache"), "miss");
 const b = await ask("/adb/flights/airports/iata/yvr/2026-12-17T11:00/2026-12-17T23:00?x=1");   // another window, same airport
 assert.strictEqual(b.headers.get("x-adb-cache"), "hit"); assert.strictEqual(calls, 1);
 assert.ok(Number(b.headers.get("x-cached-at")) > 0);
-for (let i = 2; i <= 6; i++) await ask("/adb/flights/number/F" + i);   // the main key's cap: 6 calls = 12 units
-assert.strictEqual(calls, 6); assert.ok(used.every((k) => k === "k"));
-await ask("/adb/flights/number/F7"); assert.strictEqual(used.pop(), "k2", "main key spent for the day: the backup");
-dead = "k2"; db.budget.keys[1].spent = 0; db.budget.keys[0].spent = 0; delete db.budget.keys[1].left;
-db.budget.keys[0].left = 4; db.budget.keys[0].resetAt = Date.now() + 1e6;   // main account nearly out
-assert.strictEqual((await ask("/adb/flights/number/F8")).status, 429, "backup out of credit too");
-calls = 6;
-db.budget.keys[0].spent = 12; db.budget.keys[1].spent = 12;
-assert.strictEqual((await ask("/adb/flights/number/F9")).status, 429, "both keys over the cap, nothing cached");
+for (let i = 2; i <= 9; i++) await ask("/adb/flights/number/F" + i);   // no daily cap: the main key while it has credit
+assert.strictEqual(calls, 9); assert.ok(used.every((k) => k === "k"));
+dead = "k";
+const r10 = await ask("/adb/flights/number/F10");
+assert.strictEqual(r10.status, 200); assert.deepStrictEqual(used.slice(-2), ["k", "k2"], "main key says it's out: the backup, same request");
+await ask("/adb/flights/number/F11"); assert.deepStrictEqual(used.slice(-2), ["k2", "k2"], "known out until its reset: not asked again");
+dead = "k2";
+const r12 = await ask("/adb/flights/number/F12");
+assert.strictEqual(r12.status, 429); assert.strictEqual(r12.headers.get("x-adb-limit"), "1", "every key out: flagged for the board");
+calls = 9;
+assert.strictEqual((await ask("/adb/flights/number/F13")).status, 429, "both known out, nothing cached"); assert.strictEqual(calls, 9);
 db["ap:YVR"].at -= 10 * 3600e3;   // now older than the TTL
-assert.strictEqual((await ask("/adb/flights/airports/iata/YVR/a/b")).headers.get("x-adb-cache"), "stale", "over the cap: the old copy");
-assert.strictEqual(calls, 6);
+const st = await ask("/adb/flights/airports/iata/YVR/a/b");
+assert.strictEqual(st.headers.get("x-adb-cache"), "stale", "out of credit: the old copy"); assert.strictEqual(st.headers.get("x-adb-limit"), "1", "and the board still says why");
+assert.strictEqual(calls, 9);
 const tv = await ask("/adb/flights/airports/iata/YVR/a/b", { "x-radar": "tv" });   // the TV: no referer, but CORS and the shared copy
 assert.strictEqual(tv.status, 200); assert.strictEqual(tv.headers.get("access-control-allow-origin"), "*");
 assert.strictEqual((await proxy.fetch(new Request("http://x/adb/flights/number/A", { method: "OPTIONS" }), { cache })).status, 204, "preflight");
@@ -37,26 +40,25 @@ const c0 = calls;
 assert.strictEqual((await ask("/pelyr/v1/vessels?bbox=1,2,3,4")).headers.get("x-adb-cache"), "hit"); assert.strictEqual(calls, c0, "ships: the same box within a minute is shared");
 assert.strictEqual((await ask("/pelyr/v1/vessels?bbox=5,6,7,8")).status, 200);
 assert.strictEqual((await ask("/pelyr/v1/vessels?bbox=9,9,9,9")).status, 429, "a third box in the minute: over the free plan's 2/min");
-for (const k of db.budget.keys) { k.spent = 0; delete k.left; }
+for (const k of db.budget.keys) { delete k.left; delete k.resetAt; }
 await ask("/adb/flights/airports/iata/YUL/2026-12-17T14:00/2026-12-18T02:00?x=1");
 assert.ok(Math.abs(db["ap:YUL"].until - (db["ap:YUL"].at + 10 * 3600e3)) < 1000, "window end kept");
 db["ap:YUL"].at -= 7.5 * 3600e3; db["ap:YUL"].until -= 7.5 * 3600e3;   // 7.5 h old: inside the TTL, but 2.5 h of window left
 const c1 = calls; await ask("/adb/flights/airports/iata/YUL/x/y");
 assert.strictEqual(calls, c1 + 1, "under 3 h of window left: refetched");
 const down = globalThis.fetch;
-for (const k of db.budget.keys) { k.spent = 0; delete k.left; }
+for (const k of db.budget.keys) { delete k.left; delete k.resetAt; }
 globalThis.fetch = async () => { calls++; throw new TypeError("network"); };
 const nf = await ask("/adb/flights/number/NET1");
 assert.strictEqual(nf.status, 502); assert.strictEqual(nf.headers.get("x-adb-cache"), "fail", "unreachable: our answer, so the TV doesn't spend its own key");
-assert.strictEqual(db.budget.keys[0].spent, 0, "never reached: nothing counted");
 globalThis.fetch = async () => { throw Object.assign(new Error("slow"), { name: "TimeoutError" }); };
-await ask("/adb/flights/number/SLOW1");
-assert.strictEqual(db.budget.keys[0].spent, 2, "a timeout may have been charged: counted");
+assert.strictEqual((await ask("/adb/flights/number/SLOW1")).status, 502);
 globalThis.fetch = async () => { calls++; return new Response("oops", { status: 503 }); };
 const five = await ask("/adb/flights/number/NET2");
 assert.strictEqual(five.status, 502); assert.strictEqual(five.headers.get("x-adb-cache"), "fail");
 db["ap:YVR"].at -= 10 * 3600e3;
-assert.strictEqual((await ask("/adb/flights/airports/iata/YVR/a/b")).headers.get("x-adb-cache"), "stale", "upstream down: the old copy");
+const sd = await ask("/adb/flights/airports/iata/YVR/a/b");
+assert.strictEqual(sd.headers.get("x-adb-cache"), "stale", "upstream down: the old copy"); assert.strictEqual(sd.headers.get("x-adb-limit"), null, "down isn't out of credit");
 globalThis.fetch = async () => { throw new TypeError("network"); };
 assert.strictEqual((await ask("/awc/api/data/metar?ids=CYVR")).status, 502, "passthrough: a failure is a 502, not a crash");
 globalThis.fetch = down;

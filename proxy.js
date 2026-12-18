@@ -9,11 +9,11 @@ const ROUTES = [
 ];
 
 // AeroDataBox is a 400-unit/month account (2 per call) shared by every visitor, so its answers are kept for all of them:
-// one copy per airport (any window) or per flight, TTL below, plus a daily spend cap and a floor on the account's own balance.
+// one copy per airport (any window) or per flight, TTL below. Each key is used until AeroDataBox says it's out; then the next.
 // env.cache = { get(key), set(key, value) } (Netlify Blobs in the function, a file in dev-web.mjs).
 // An airport's copy is also stale once under LEFT of its window is still ahead (the client asks for now-2h .. now+10h, BACK behind).
 const LEFT = 3 * 3600e3, BACK = 2 * 3600e3;
-const TTL = 8 * 3600e3, FREE_TTL = 7 * 24 * 3600e3, MISS_TTL = 3600e3, STALE = 48 * 3600e3, UNITS = 2, DAY_UNITS = 12, FLOOR = 10;
+const TTL = 8 * 3600e3, FREE_TTL = 7 * 24 * 3600e3, MISS_TTL = 3600e3, STALE = 48 * 3600e3, UNITS = 2;
 const ADB = ROUTES.find(([p]) => p === "/adb/");
 const PEL = ROUTES.find(([p]) => p === "/pelyr/"), PEL_TTL = 60e3, PEL_STALE = 15 * 60e3, PEL_PER_MIN = 2;   // Pelyr free plan: 2 requests a minute for the whole account
 const CORS = { "access-control-allow-origin": "*", "access-control-expose-headers": "*" };
@@ -52,24 +52,22 @@ async function pelyr(req, env, u) {
 }
 async function adb(req, env, u) {
   if (!ours(req, u)) return new Response("forbidden", { status: 403 });
-  const free = u.pathname.startsWith("/adb/health/");   // AeroDataBox's free tier (airport coverage): no units, no daily budget, kept a week
+  const free = u.pathname.startsWith("/adb/health/");   // AeroDataBox's free tier (airport coverage): no units, kept a week
   const ap = /^\/adb\/flights\/airports\/(?:iata|icao)\/([A-Za-z0-9]+)\//.exec(u.pathname);
   const key = ap ? "ap:" + ap[1].toUpperCase() : "p:" + u.pathname + u.search, now = Date.now();
   const hit = await env.cache.get(key), fresh = hit && now - hit.at < hit.ttl && !(hit.until && hit.until - now < LEFT);
   if (fresh) return reply(hit, "hit");
   const stale = hit && now - hit.at < STALE ? () => reply(hit, "stale") : null;
-  const day = new Date(now).toISOString().slice(0, 10);
-  let b = (await env.cache.get("budget")) || {};
-  if (b.day !== day) b = { day, keys: (b.keys || []).map((k) => ({ left: k.left, resetAt: k.resetAt, spent: 0 })) };   // a new day: spend resets, the account's balance is kept
-  // The main key, then the backups (ADB_KEY2, ADB_KEY3) once the main one is spent for the day or its account is nearly out.
+  const b = (await env.cache.get("budget")) || {};
+  b.keys = b.keys || [];
+  // The main key, then the backups (ADB_KEY2, ADB_KEY3) once the main one is out of credit.
   const keys = [env.ADB_KEY, env.ADB_KEY2 || env.ADB_KEY_2, env.ADB_KEY3 || env.ADB_KEY_3].filter(Boolean)   // ADB_KEY_2/_3 spellings accepted too;
-  let failed = null, unreachable = false;
+  let failed = null, unreachable = false, out = 0;
   for (let i = 0; i < keys.length; i++) {
-    const s = b.keys[i] || (b.keys[i] = { spent: 0 });
-    if (!free && (s.spent + UNITS > DAY_UNITS || (s.resetAt > now && s.left - UNITS < FLOOR))) continue;   // shortcut: read-modify-write, not atomic; a burst may overshoot by a call or two
-    if (!free) { s.spent += UNITS; await env.cache.set("budget", b); }
+    const s = b.keys[i] || (b.keys[i] = {});
+    if (!free && s.resetAt > now && s.left < UNITS) { out++; continue; }   // known to be out until its monthly reset
     const up = await upstream(ADB[1] + u.pathname.slice(ADB[0].length) + u.search, { headers: { "user-agent": "window-seat", ...ADB[2]({ ADB_KEY: keys[i] }) } });
-    if (up.failed) { unreachable = true; if (!free && up.failed === "network") { s.spent -= UNITS; await env.cache.set("budget", b); } break; }   // never reached AeroDataBox: nothing spent
+    if (up.failed) { unreachable = true; break; }
     if (up.headers.has("x-ratelimit-api-units-remaining")) { s.left = Number(up.headers.get("x-ratelimit-api-units-remaining")); s.resetAt = now + Number(up.headers.get("x-ratelimit-api-units-reset")) * 1000; }
     else if (up.status === 429) { s.left = 0; s.resetAt = now + 3600e3; }   // out of credit: try the other key
     await env.cache.set("budget", b);
@@ -82,10 +80,13 @@ async function adb(req, env, u) {
     }
     failed = up;
     if (up.status !== 429) break;   // not about credit: another key wouldn't help
+    out++;
   }
-  if (stale) { const r = stale(); r.headers.set("x-adb-budget", JSON.stringify(b.keys.slice(0, keys.length).map((k) => [k.spent, k.left ?? null]))); return r; }   // why it's stale: [spent today, account left] per key
-  if (failed) return answer(failed.status >= 500 ? 502 : failed.status, await failed.text(), "fail", failed.headers.get("content-type") || "application/json");
-  return unreachable ? answer(502, '{"error":"upstream"}', "fail") : answer(429, '{"error":"budget"}', "budget");
+  const limit = keys.length > 0 && out === keys.length;   // every key is out: the board flashes LIMIT REACHED (errors.js)
+  if (stale) { const r = stale(); r.headers.set("x-adb-budget", JSON.stringify(b.keys.slice(0, keys.length).map((k) => k.left ?? null))); if (limit) r.headers.set("x-adb-limit", "1"); return r; }   // why it's stale: account left per key
+  if (failed) { const r = answer(failed.status >= 500 ? 502 : failed.status, await failed.text(), "fail", failed.headers.get("content-type") || "application/json"); if (limit) r.headers.set("x-adb-limit", "1"); return r; }
+  if (unreachable) return answer(502, '{"error":"upstream"}', "fail");
+  const r = answer(429, '{"error":"budget"}', "budget"); r.headers.set("x-adb-limit", "1"); return r;
 }
 
 export default {
