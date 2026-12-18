@@ -516,7 +516,14 @@
     // its time slots (api.js pagesOf), PAGE_MS each, then moves to the other board.
     var CYCLE_MS = cfg.refreshMs || 60000, HOLD_FT = 1000, HOLD_MAX_MS = 3 * 60000, PAGE_MS = 60000, shownAt = Date.now();
     var nextAt = 0;
-    function paintBar() { var b = titleEl.querySelector(".pgbar .on b"); if (b) b.style.width = Math.min(100, Math.max(0, (Date.now() - shownAt) / PAGE_MS * 100)) + "%"; }
+    // The current page's segment: how much of its minute has gone. Frozen while the next page loads; a restart (a key) snaps back, never animates back.
+    function paintBar() {
+      var b = titleEl.querySelector(".pgbar .on b");
+      if (!b || loading) return;
+      var f = Math.min(1, Math.max(0, (Date.now() - shownAt) / PAGE_MS));
+      b.style.transition = f < (b._f || 0) ? "none" : "";
+      b.style.width = f * 100 + "%"; b._f = f;
+    }
     function restartCycle(held) { nextAt = Date.now() + CYCLE_MS; if (!held) shownAt = Date.now(); }   // shownAt: when this board came up (any key or flip)
     restartCycle();
     setInterval(function () {
@@ -1125,7 +1132,7 @@
       var n = pageCount();
       if (n < 2 || mapOn) return;
       page[mode] = (Math.min(page[mode], n - 1) + d + n) % n;
-      render(mode); restartCycle();
+      restartCycle(); render(mode);   // the new page's minute starts before its bar is drawn
     }
     function flushTap() { if (tap) { clearTimeout(tap.t); var c = tap.code; tap = null; turnPage(c === 37 ? -1 : 1); } }
     document.addEventListener("keydown", function (e) {
