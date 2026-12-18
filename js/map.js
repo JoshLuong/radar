@@ -1463,7 +1463,7 @@
       // A plane on the map already labelled `q` (AC8151 flies as JZA8151): -> {hex, cs, query} | null.
       onMap: function (q) {
         var a = traffic.filter(function (t) { return t.hex && (t.label === q || t.cs === q); })[0];
-        return a ? { hex: a.hex, cs: a.cs || "", query: q } : null;
+        return a ? { hex: a.hex, cs: a.cs || "", query: a.label || q } : null;   // searched by callsign: still shown by its number
       },
       panStart: function (from) {
         trackStop();
