@@ -500,12 +500,12 @@
       flip(mode === 0 ? last.departures : last.arrivals);
     }
     var loading = false;
-    function refresh(step, nextPage) {   // move `step` boards along DEP/ARR (default: next; 0 = same, or the next time slot)
+    function refresh(step) {   // move `step` boards along DEP/ARR (default: next; 0 = same)
       if (document.hidden || loading || mapOn) return;   // backgrounded, fetch in flight, or map up
       var next = (mode + (step == null ? 1 : step) + MODES.length) % MODES.length;
       if (step !== 0) page[next] = 0;
       loading = true;
-      window.FlightAPI.getBoard().then(function (b) { last = b; if (nextPage) page[next]++; render(next); })
+      window.FlightAPI.getBoard().then(function (b) { last = b; render(next); })
         .catch(function (e) { console.warn("board refresh failed:", e); })
         .then(function () { loading = false; });
     }
@@ -535,7 +535,7 @@
       var moving = mode === 0 ? function (r) { return !!r._roll || estAlt(r._climb, now) < HOLD_FT; } : function (r) { return estAlt(r._climb, now) < HOLD_FT || rolling(r); };
       // a busy (paged) board never holds
       if (!(pages && pages.length > 1) && rows.some(moving) && now - shownAt < HOLD_MAX_MS) { refresh(0); restartCycle(true); return; }
-      if (pages && page[mode] < pages.length - 1) { refresh(0, true); restartCycle(); return; }   // the next time slot
+      if (pages && page[mode] < pages.length - 1) { page[mode]++; restartCycle(); render(mode); return; }   // the next time slot, from the data in hand (as the arrow keys): one clean flip, no fetch
       refresh(1); restartCycle();
     }, 1000);
 
@@ -549,6 +549,7 @@
     // second along its acceleration on the takeoff roll; airborne (> 0ft), it
     // ticks every second to 100ft, then is fetched as it passes 150/200/250ft.
     // Arrivals: from touchdown, ARRIVED + ground speed every 10s until 0kt.
+    var TURN_QUIET_MS = 3000;   // no poll just before the board turns: its flips would land mid-turn
     var CHECKS = [500, 200, 150], UP_CHECKS = [150, 200, 250], LIFT_FPM = 1500, MIN_POLL_MS = 5000, POLL_MS = 10000, lastPoll = 0, polling = false;
     function estAlt(c, now) { return c ? c.alt + c.vr * (now - c.t) / 60000 : Infinity; }
     function stamp(r, hex, at) { window.FlightAPI.markActual(hex, at); r.time = window.FlightAPI.clockOf(at); }   // exact liftoff/touchdown time
@@ -576,7 +577,7 @@
     setInterval(function () {
       if (document.hidden || mapOn || loading || !last || mode < 0) return;
       var rows = mode === 0 ? last.departures : last.arrivals, now = Date.now();
-      if (!polling && now - lastPoll >= MIN_POLL_MS && rows.some(function (r) { return dueCheck(r, now); })) {
+      if (!polling && now - lastPoll >= MIN_POLL_MS && nextAt - now > TURN_QUIET_MS && rows.some(function (r) { return dueCheck(r, now); })) {
         polling = true; lastPoll = now;
         var watched = rows.filter(function (r) { return inBand(r, now); });   // only these rows change
         window.FlightAPI.freshFixes().then(function (fx) {
