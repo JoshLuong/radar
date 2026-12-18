@@ -883,16 +883,22 @@
     if (schedIdx && Date.now() - schedIdx.at < 60000) return schedIdx.by;
     var st = null; try { st = window.localStorage; } catch (e) {}
     var held = heldSchedules(st), by = {};
+    var add = function (from, to, r, off) {
+      if (!r.flightNo || !r._sched || /^CANCEL/.test(r.status)) return;
+      var k = from + "-" + to + "-" + r.flightNo.slice(0, 2);
+      (by[k] = by[k] || []).push({ no: r.flightNo, ms: naiveMs(r._sched), off: off });
+    };
     Object.keys(held).forEach(function (ap) {
       var rec = held[ap] || {}, off = ap === active.iata ? null : rec.offsetMin;
-      ["dep", "arr"].forEach(function (side) {
-        (rec[side] || []).forEach(function (r) {
-          if (!r.flightNo || !r.code || !r._sched || /^CANCEL/.test(r.status)) return;
-          var k = (side === "dep" ? ap + "-" + r.code : r.code + "-" + ap) + "-" + r.flightNo.slice(0, 2);
-          (by[k] = by[k] || []).push({ no: r.flightNo, ms: naiveMs(r._sched), off: off });
-        });
-      });
+      (rec.dep || []).forEach(function (r) { if (r.code) add(ap, r.code, r, off); });
+      (rec.arr || []).forEach(function (r) { if (r.code) add(r.code, ap, r, off); });
     });
+    try {   // single flights looked up by number (another airport's): their departure row, with its UTC time
+      for (var i = 0; st && i < st.length; i++) {
+        var k = st.key(i), l = k.indexOf("flt:") === 0 && (JSON.parse(st.getItem(k)) || {}).legs;
+        if (l && l.dep && l.arr && l.dep.at && l.arr.at && l.dep.utc) add(l.dep.at, l.arr.at, l.dep, (naiveMs(l.dep._sched) - l.dep.utc) / 60000);
+      }
+    } catch (e) {}
     schedIdx = { at: Date.now(), by: by };
     return by;
   }
@@ -934,15 +940,22 @@
   // First of `tries` ([kind, value]) with a live position on adsb.fi -> {hex, cs} | null.
   // Every try failing (not just finding nothing) -> {error: status|null}, so the finder can say why.
   function firstLive(tries) {
-    var i = 0, ok = 0, err;
+    var i = 0, ok = 0, err, cs = [], placed = false;
+    // every callsign in one request (adsb.fi takes a comma list), where the first one was; the earliest listed wins
+    tries = tries.filter(function (t) {
+      if (t[0] !== "callsign") return true;
+      if (cs.indexOf(t[1]) < 0) cs.push(t[1]);
+      return !placed && (placed = true);
+    }).map(function (t) { return t[0] === "callsign" ? ["callsign", cs] : t; });
     function next() {
       if (i >= tries.length) return Promise.resolve(!ok && tries.length ? { error: err } : null);
-      var t = tries[i++];
-      return adsb("/v2/" + t[0] + "/" + encodeURIComponent(t[1]))
+      var t = tries[i++], many = Array.isArray(t[1]);
+      return adsb("/v2/" + t[0] + "/" + (many ? t[1].map(encodeURIComponent).join(",") : encodeURIComponent(t[1])))
         .then(function (list) {
           ok++;
-          var a = list.filter(function (x) { return x.lat != null; }).sort(function (x, y) { return (x.seen_pos || 0) - (y.seen_pos || 0); })[0];
-          return a ? { hex: a.hex, cs: (a.flight || "").trim() || t[1] } : next();
+          var rank = function (x) { return many ? t[1].indexOf((x.flight || "").trim()) : 0; };
+          var a = list.filter(function (x) { return x.lat != null && rank(x) >= 0; }).sort(function (x, y) { return (rank(x) - rank(y)) || ((x.seen_pos || 0) - (y.seen_pos || 0)); })[0];
+          return a ? { hex: a.hex, cs: (a.flight || "").trim() || (many ? t[1][0] : t[1]) } : next();
         }, function (e) { err = typeof e === "number" ? e : null; return next(); });
     }
     return next();
@@ -959,8 +972,8 @@
   }
   // A flight number whose plane flies under another code (EI126 as EIN1MN), found from its schedule row: that airline's
   // planes where it should be now (and at its departure airport, if it's late leaving) whose route is this flight's.
-  function routeSearch(q, storage) {
-    var held = heldSchedules(storage), leg = null, m = IATA_FLIGHT.exec(q);
+  function heldLeg(q, storage) {   // this flight in a schedule we hold -> {from, to, ago | left} | null
+    var held = heldSchedules(storage), leg = null;
     Object.keys(held).some(function (ap) {
       var rec = held[ap] || {}, now = ap === active.iata ? localNowMs() : rec.offsetMin != null ? Date.now() + rec.offsetMin * 60000 : null;
       var d = (rec.dep || []).filter(function (r) { return r.flightNo === q && r.code; })[0], a = !d && (rec.arr || []).filter(function (r) { return r.flightNo === q && r.code; })[0];
@@ -968,14 +981,20 @@
       else if (a) leg = { from: a.code, to: ap, left: now != null && a._sched ? naiveMs(a._sched) - now : null };
       return !!leg;
     });
+    return leg;
+  }
+  var ROUTE_LOOKS = 4;   // adsb.fi area calls at most per search
+  function routeSearch(q, leg) {
+    var m = IATA_FLIGHT.exec(q);
     var P = window.FLIGHT_PORTS || [], port = function (c) { var p = P.filter(function (x) { return x[0] === c; })[0]; return p ? { lat: p[2], lon: p[3] } : null; };
     var a = leg && port(leg.from), b = leg && port(leg.to);
     if (!m || !a || !b) return Promise.resolve(null);
     return icaoOf(m[1]).then(function (icao) {
       if (!icao) return null;
-      var total = nmBetween(a, b), ago = leg.left != null ? Math.max(0, total / 450 * 3600000 - leg.left) : Math.max(0, leg.ago);
+      var total = nmBetween(a, b), ago = leg.left != null ? Math.max(0, total / 450 * 3600000 - leg.left) : Math.max(0, leg.ago || 0);
+      // where it should be by now first; it may have left late, so then back along the way from its airport
       var spots = [alongRoute(a, b, ago)];
-      if (nmBetween(spots[0], a) > 150) spots.push(a);   // still at the gate, or just left: around its airport too
+      for (var k = 0; spots.length < ROUTE_LOOKS && k * 400 < nmBetween(spots[0], a) - 200; k++) spots.push(alongRoute(a, b, k * 400 / 450 * 3600000));
       var look = function (i) {
         if (i >= spots.length) return Promise.resolve(null);
         return aroundAc(spots[i], MAX_NM).then(function (ac) {
@@ -999,22 +1018,29 @@
     // The code shown everywhere is the board's (or the schedule's) number, whatever was typed: EIN1MN -> EI126.
     var named = function (h) {
       if (!h || h.error !== undefined || h.scheduled) return h;
+      schedIdx = null;   // a flight just looked up by number counts
       return lookupRoute(h.cs).then(function (route) { return Object.assign({}, h, { query: (boardCodes[h.hex] !== h.cs && boardCodes[h.hex]) || schedNo(route) || h.query }); });
     };
     // Planes we know fly under that number with another code: on the board, or their route matches its schedule row.
     var known = Object.keys(boardCodes).filter(function (h) { return boardCodes[h] === q; }).map(function (h) { return ["hex", h]; })
       .concat(Object.keys(routeCache).filter(function (c) { return schedNo(routeCache[c]) === q; }).map(function (c) { return ["callsign", c]; }));
+    var searched = false;   // looked along its route already
     return trackCandidates(q, st).then(function (cands) {
-      return firstLive(known.concat(cands.map(function (c) { return ["callsign", c]; })).concat(regForms(q).map(function (r) { return ["registration", r]; })));
+      var m = IATA_FLIGHT.exec(q), regs = m && airlineIcao[m[1]] ? [] : regForms(q);   // an airline's flight number isn't a registration
+      return firstLive(known.concat(cands.map(function (c) { return ["callsign", c]; })).concat(regs.map(function (r) { return ["registration", r]; })));
     }).then(function (hit) {
-      if ((hit && hit.error === undefined) || !IATA_FLIGHT.test(q)) return hit;
-      return routeSearch(q, st).then(function (h) { return h || hit; }, function () { return hit; });
+      var leg = (hit && hit.error === undefined) || !IATA_FLIGHT.test(q) ? null : heldLeg(q, st);
+      searched = !!leg;
+      return leg ? routeSearch(q, leg).then(function (h) { return h || hit; }, function () { return hit; }) : hit;
     }).then(function (hit) {
       if ((hit && hit.error === undefined) || !IATA_FLIGHT.test(q) || !window.FlightSchedule) return out(hit);
       return window.FlightSchedule.flightLegs(q, null, null, "number").then(function (l) {
         var cs = l && (l.dep.callSign || l.arr.callSign), sched = l && { scheduled: l, query: q };   // not live: its schedule, with no position
         var live = cs ? firstLive([["callsign", cs]]).then(out) : Promise.resolve(hit);   // no callsign to try: adsb.fi's failure, if that's what it was
-        return live.then(function (h) { return h && h.error === undefined ? h : sched || h; });
+        // no schedule of ours had it (another airport's flight): along the leg AeroDataBox gave
+        var leg = l && !searched && l.dep.at && l.arr.at && l.dep.utc ? { from: l.dep.at, to: l.arr.at, ago: Date.now() - l.dep.utc } : null;
+        return live.then(function (h) { return h && h.error === undefined ? h : leg ? routeSearch(q, leg).then(function (r) { return r || h; }) : h; })
+          .then(function (h) { return h && h.error === undefined ? h : sched || h; });
       });
     }).then(named);
   }
