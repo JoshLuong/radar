@@ -52,6 +52,8 @@ body { overflow: visible; }   /* clip at the screen only: the drift moves body, 
   font-size: 44px; font-weight: 800; letter-spacing: 12px;
   color: var(--fg); margin-bottom: 34px; text-transform: uppercase;
 }
+#mode-title .ap { color: var(--dim); }   /* away from home: "DEPARTURES  DUB", the airport in the clock's colour */
+html:not(.mobile) #mode-title .ap { margin-left: 36px; }
 /* A busy board's pages: a segment each, earlier ones lit, this one filling over its minute. */
 #mode-title .pgbar { display: flex; gap: 8px; width: 360px; margin-top: 14px; }
 #mode-title .pgbar i { flex: 1; height: 5px; background: var(--dim); position: relative; overflow: hidden; }

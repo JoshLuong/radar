@@ -75,7 +75,6 @@ html.mobile.m-sheet #m-sug { display: none; }
 #m-pager button { position: relative; width: 60px; height: 60px; border-radius: 50%; }
 #m-pager button svg { position: absolute; inset: 0; margin: auto; }
 /* On the phone the airport takes its own title line; the pager shows the page */
-html.mobile #mode-title .sep { display: none; }
 html.mobile #mode-title .ap::before { content: "\A"; white-space: pre; }   /* the airport on its own line, its local time beside it */
 html.mobile #mode-title .lt { display: inline; margin-left: 22px; }
 html.mobile #mode-title .pgbar { display: none; }   /* the TV's page bar; the phone has its page arrows */

@@ -484,10 +484,10 @@
       mode = idx;
       last.departures = visible(last, 0); last.arrivals = visible(last, 1);
       titleEl.textContent = MODES[mode];
-      if (!window.FlightAPI.isHome()) {   // "DEPARTURES · YYZ"; the phone puts the airport on its own line
-        var sep = document.createElement("span"), ap = document.createElement("span");
-        sep.className = "sep"; sep.textContent = " \u00b7 "; ap.className = "ap"; ap.textContent = window.FlightAPI.airport().iata;
-        titleEl.appendChild(sep); titleEl.appendChild(ap);
+      if (!window.FlightAPI.isHome()) {   // "DEPARTURES  YYZ", the airport in the clock's colour; the phone puts it on its own line
+        var ap = document.createElement("span");
+        ap.className = "ap"; ap.textContent = window.FlightAPI.airport().iata;
+        titleEl.appendChild(ap);
       }
       if (!window.FlightAPI.isHome()) { var lt = document.createElement("div"); lt.className = "lt"; localClock(lt); titleEl.appendChild(lt); }   // away from home: its local time under the title
       var ps = mode === 0 ? last.depPages : last.arrPages;
