@@ -1387,7 +1387,7 @@
     function drawTracked(now) {
       if (!trk || !trk.fix) return;
       var f = trk.fix, ll = trkPos(now), xy = project(ll[0], ll[1]), r = trk.route, at = { lat: ll[0], lon: ll[1] };
-      ctx.strokeStyle = DIM; ctx.lineWidth = 2;
+      ctx.strokeStyle = DOT; ctx.globalAlpha = 0.6; ctx.lineWidth = 2;
       var seen = window.FlightAPI.trail(trk.hex), fl = trk.flown || [];   // where we saw it fly; before that OpenSky's track, else the great circle
       var before = flownBefore(fl, seen.length ? seen[0] : [at.lat, at.lon]);
       if (!before.length && r && pt(r.from)) strokeGc(r.from, seen.length ? { lat: seen[0][0], lon: seen[0][1] } : at);
@@ -1399,7 +1399,8 @@
         ctx.stroke();
       }
       var to = (trk.divert && trk.divert.to) || (r && pt(r.to)) || trk.landing;
-      if (to) { ctx.globalAlpha = 0.45; ctx.lineWidth = 1.5; strokeGc(at, to); ctx.globalAlpha = 1; }
+      if (to) { ctx.globalAlpha = 0.35; ctx.lineWidth = 1.5; strokeGc(at, to); }
+      ctx.globalAlpha = 1;
       body(xy[0], xy[1], f.track, kindOf(f.cat, f.type, f.dbFlags & 1), 1.5, DOT);
       ctx.fillStyle = DOT; ctx.font = "700 22px 'Helvetica Neue', Arial, sans-serif";
       ctx.fillText(trk.label, xy[0] + 34, xy[1]);
