@@ -9,7 +9,7 @@ A split-flap departures/arrivals board with a live flight map, built for a Samsu
 ## What it does
 
 - **Board:** departures and arrivals for an airport (YVR by default), schedule merged with live ADS-B status.
-- **Map:** live aircraft, ships, weather radar/wind/clouds, runway activity, shadows on landing and takeoff, zoom from CLOSE to WORLD.
+- **Map:** live aircraft, ships, weather radar/wind/clouds, runway activity, zoom from CLOSE to WORLD.
 - **Tracker:** follow one flight (route, diversions, emergency squawks, past path).
 - **Alerts:** emergency squawks, military/VIP/rare types, overhead spotter.
 - **Radio:** LiveATC tower audio that follows the airport or tracked plane.
@@ -43,7 +43,7 @@ js/
   api.js              data layer: board merge, ADS-B, routes, ships, flown path
   schedule.js         AeroDataBox schedules, flight legs, per-month budget guard (TV)
   board.js            split-flap board, settings, quick menu, alerts UI, theme
-  map.js              map canvas: layers, tracker, runway/shadow animation
+  map.js              map canvas: layers, tracker, runway animation
   alerts.js           emergency / military / rare / spotter alert logic
   atc.js, atcfeeds.js radio playback; LiveATC mounts per airport
   errors.js           flashes API errors top-left

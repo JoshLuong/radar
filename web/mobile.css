@@ -16,12 +16,14 @@ html.mobile.map-on .stage { overflow-x: hidden; }   /* the map fills the window 
 
 /* The TV's remote UI gives way to the phone's. */
 html.mobile #touch-bar, html.mobile #map-menu, html.mobile #zoom-pick, html.mobile #track-kbd { display: none !important; }
-html.mobile #clock, html.mobile #clock-local { display: none !important; }
+html.mobile:not(.map-on) #clock, html.mobile:not(.map-on) #clock-local,
+html.mobile #clock-group:not(.has-weather) #clock, html.mobile #clock-group:not(.has-weather) #clock-local { display: none !important; }
 html.mobile #api-error { top: calc(96px + var(--sat)); left: 20px; font-size: 16px; letter-spacing: 2px; }
-html.mobile #wx-metar { left: 14px; right: 88px; top: calc(100px + var(--sat)); width: auto; max-width: 760px; letter-spacing: 1px; }
-html.mobile .wx-heading { gap: 10px; }
-html.mobile .wx-heading strong { font-size: 34px; }
-html.mobile .wx-icon { flex-basis: 30px; width: 30px; height: 30px; }
+html.mobile #clock-group { left: 14px; right: 88px; top: calc(100px + var(--sat)); max-width: none; }
+html.mobile #clock { font-size: 32px; letter-spacing: 2px; }
+html.mobile #clock-local { font-size: 15px; letter-spacing: 1px; }
+html.mobile #wx-metar { max-width: 100%; margin-top: 3px; letter-spacing: 1px; }
+html.mobile .wx-heading { font-size: 18px; }
 html.mobile .wx-details { font-size: 14px; }
 html.mobile #atc-badge { right: 20px; bottom: calc(176px + var(--sab) + var(--card-h, 0px)); }
 

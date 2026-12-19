@@ -264,15 +264,6 @@
     var out = along < 0 ? -along : along > L ? along - L : 0;
     return off > RWY_DEG || xt > RWY_XT_NM || out > RWY_NM ? null : { use: 1 - out / RWY_NM, xt: xt };
   }
-  // A low plane's shadow now: height carried on by its climb/descent rate since the fix (so it slides in, not in
-  // 10s jumps), offset growing with height, fading in over the top SH_FADE_FT. {off, fade} | null.
-  var SH_FT = 2000, SH_PX = 24, SH_FADE_FT = 300;
-  function shadowAt(a, now) {
-    if (a.alt == null) return null;
-    var alt = Math.max(0, a.alt + (a.vr || 0) * Math.max(0, now - (a.t == null ? now : a.t)) / 60000);
-    if (alt >= SH_FT) return null;
-    return { off: SH_PX * alt / SH_FT, fade: Math.min(1, (SH_FT - alt) / SH_FADE_FT) };
-  }
   // Wind field: Open-Meteo's 10m wind on a gx x gy lat/lon grid (rows north to south) -> u/v knots (u east, v north).
   function windGrid(bb, gx, gy) {
     var lat = [], lon = [];
@@ -339,24 +330,6 @@
       { value: isNaN(sm) ? "—" : km(sm) + (plus ? "+" : ""), unit: isNaN(sm) ? "" : "KM", label: "VISIBILITY" }
     ];
   }
-  function weatherIcons(m) {
-    var wx = (m.wxString || "").toUpperCase(), sky = skyOf(m), icons = [];
-    if (/TS/.test(wx)) icons.push("storm");
-    if (/SN|SG|PL|GR|GS/.test(wx)) icons.push("snow");
-    if (/RA|DZ/.test(wx)) icons.push("rain");
-    if (/FG|BR|HZ|FU/.test(wx)) icons.push("fog");
-    var skyIcon = { "CLEAR": "sun", "MOSTLY CLEAR": "sun", "PARTLY CLOUDY": "cloud", "MOSTLY CLOUDY": "cloud", "OVERCAST": "cloud", "SKY HIDDEN": "cloud" }[sky];
-    if (skyIcon) icons.push(skyIcon);
-    return icons;
-  }
-  var WEATHER_ICONS = {
-    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/>',
-    cloud: '<path d="M6 19h12.5a3.5 3.5 0 0 0 .1-7A6.5 6.5 0 0 0 6 10.5 4.3 4.3 0 0 0 6 19z"/>',
-    rain: '<path d="M6 15h12.5a3.5 3.5 0 0 0 .1-7A6.5 6.5 0 0 0 6 6.5 4.3 4.3 0 0 0 6 15zM8 18l-1 3M13 18l-1 3M18 18l-1 3"/>',
-    snow: '<path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5M4.5 9.5L8 10l-1.3-3.3M19.5 14.5L16 14l1.3 3.3M4.5 14.5L8 14l-1.3 3.3M19.5 9.5L16 10l1.3-3.3"/>',
-    fog: '<path d="M3 8h18M5 12h14M3 16h18"/>',
-    storm: '<path d="M6 14h12.5a3.5 3.5 0 0 0 .1-7A6.5 6.5 0 0 0 6 5.5 4.3 4.3 0 0 0 6 14zM13 14l-3 4h3l-2 4"/>'
-  };
   function metarCard(m) {
     var tiles = metarTiles(m), condition = tiles[0].label === "CONDITIONS" ? "" : tiles[0].label;
     var direction = tiles[1].label.replace(/ ?WINDS$/, "");
@@ -364,12 +337,8 @@
       (direction === "VARIABLE" ? "VARIABLE WIND " : "WIND ") + tiles[1].value +
       (tiles[1].unit ? " " + tiles[1].unit : "") + (direction && direction !== "VARIABLE" ? " FROM " + direction : "");
     var visibility = "VIS " + tiles[2].value + (tiles[2].unit ? " " + tiles[2].unit : "");
-    var icons = weatherIcons(m).map(function (icon) {
-      return '<span class="wx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' + WEATHER_ICONS[icon] + '</svg></span>';
-    }).join("");
-    return '<div class="wx-heading">' + icons +
-      '<strong>' + cardText(tiles[0].value) + '</strong></div><div class="wx-details">' +
-      [condition, wind, visibility].filter(Boolean).map(cardText).join('  ·  ') + '</div>';
+    return '<div class="wx-heading">' + [tiles[0].value, condition].filter(Boolean).map(cardText).join('  ·  ') +
+      '</div><div class="wx-details">' + [wind, visibility].map(cardText).join('  ·  ') + '</div>';
   }
   function pt(e) { return e && e.lat != null ? e : null; }
   // Today's schedule (board or AeroDataBox: {dep, arr} rows with .at = IATA) -> a route, ends placed when known.
@@ -785,13 +754,15 @@
       legend.classList.remove("gone"); clearTimeout(legendTimer);
       legendTimer = setTimeout(function () { legend.classList.add("gone"); }, LEGEND_MS);
     }
-    // The airport's METAR (aviationweather.gov, free): conditions top left.
+    // The airport's METAR (aviationweather.gov, free): conditions below the clock.
     var AWC_BASE = window.FlightAPI.base("/awc", "https://aviationweather.gov");
-    var metarEl = document.createElement("div"); metarEl.id = "wx-metar"; document.body.appendChild(metarEl);
+    var metarEl = document.createElement("div"), clockGroup = document.getElementById("clock-group");
+    metarEl.id = "wx-metar"; (clockGroup || document.body).appendChild(metarEl);
     var metar = null, metarAt = 0, metarIcao = "";
     function renderMetar() {
       var on = shown && layers.info && metar && !trk;
       metarEl.style.display = on ? "block" : "none";
+      if (clockGroup) clockGroup.classList.toggle("has-weather", !!on);
       if (!on) return;
       var html = metarCard(metar);
       if (metarEl.innerHTML !== html) metarEl.innerHTML = html;
@@ -1075,7 +1046,7 @@
       g.closePath();
     }
     // Body along track (degrees, 0 = north); a dot when an arrow has no heading.
-    function body(x, y, track, kind, k, color, blur) {
+    function body(x, y, track, kind, k, color) {
       var r = kind.len * k / 2;
       ctx.fillStyle = color;
       if (kind.k === "arrow" && track == null) { ctx.beginPath(); ctx.arc(x, y, 3 * k, 0, Math.PI * 2); ctx.fill(); return; }
@@ -1085,13 +1056,12 @@
         ctx.fillRect(-0.05, 0, 0.1, 0.95); ctx.fillRect(-0.22, 0.88, 0.44, 0.08);
       } else { path(ctx, SHAPES[kind.k]); ctx.fill(); }
       ctx.restore();
-      if (kind.k === "heli" || kind.k === "prop" || kind.k === "twin") spinners.push({ x: x, y: y, rot: (track || 0) * Math.PI / 180, kind: kind.k, r: r, color: color, alpha: ctx.globalAlpha, blur: blur || 0 });   // the body's opacity (shadow, receded)
+      if (kind.k === "heli" || kind.k === "prop" || kind.k === "twin") spinners.push({ x: x, y: y, rot: (track || 0) * Math.PI / 180, kind: kind.k, r: r, color: color, alpha: ctx.globalAlpha });   // the body's opacity (receded while tracking)
     }
     // One overlay frame: rotor blades turning; props seen from above as a blade
     // line across the nose (or each wing engine) that grows and shrinks as it spins.
-    // Landings and takeoffs, at LOCAL and CLOSE: planes low over the airport cast a shadow (in draw), and the
-    // runway in use runs a pulse along its length the way the plane is going, like approach lights.
-    var SHADOW_ALPHA = 0.6, SHADOW_BLUR = 1.5, RUN_S = 2.6, RUN_LEN = 0.35, RUN_FT = 1000;   // RUN_LEN: of the runway
+    // At LOCAL and CLOSE the runway in use pulses along the direction of travel.
+    var RUN_S = 2.6, RUN_LEN = 0.35, RUN_FT = 1000;   // RUN_LEN: of the runway
     var rwGlow = [];   // [{rw, g, track}] from draw
     function runwaysNow() {
       var ap = window.FlightAPI.airport();
@@ -1140,7 +1110,7 @@
       for (var i = 0; i < spinners.length; i++) {
         var s = spinners[i];
         sctx.save(); sctx.translate(s.x, s.y); sctx.rotate(s.rot);
-        sctx.strokeStyle = s.color; sctx.globalAlpha = s.alpha; sctx.filter = s.blur ? "blur(" + s.blur + "px)" : "none"; sctx.lineWidth = 1.5;
+        sctx.strokeStyle = s.color; sctx.globalAlpha = s.alpha; sctx.lineWidth = 1.5;
         sctx.beginPath();
         if (s.kind === "heli") {
           var a = ph * 4.7 + i, L = s.r * 1.05;              // ~0.75 rev/s: reads as turning, not aliasing
@@ -1154,6 +1124,17 @@
           spots.forEach(function (p) { sctx.moveTo(p[0] * s.r - w, p[1] * s.r); sctx.lineTo(p[0] * s.r + w, p[1] * s.r); });
         }
         sctx.stroke(); sctx.restore();
+      }
+    }
+
+    function syncSpin() {
+      var active = shown && (spinners.length || rwGlow.length);
+      if (active && !spinTimer) {
+        if (!document.hidden) spinFrame();
+        spinTimer = setInterval(function () { if (!document.hidden) spinFrame(); }, SPIN_MS);
+      } else if (!active && spinTimer) {
+        clearInterval(spinTimer); spinTimer = null;
+        sctx.clearRect(0, 0, W, H);
       }
     }
 
@@ -1177,7 +1158,7 @@
       if (ZOOM <= 2) drawHome();
       if (pan) drawPan();
       if (pick) drawPick(now);
-      if (ZOOM >= 3) { drawTracked(now); if (trk) renderPanel(); return; }      // live traffic isn't fetched this far out
+      if (ZOOM >= 3) { drawTracked(now); syncSpin(); if (trk) renderPanel(); return; }      // live traffic isn't fetched this far out
       var radioOn = !!(window.FlightATC && window.FlightATC.isOn());
       if (trk) ctx.globalAlpha = TRK_OTHERS_ALPHA;         // tracking: everything else recedes
       for (var pass = 0; pass < 2; pass++) {             // other traffic first, YVR flights on top
@@ -1187,13 +1168,6 @@
           var ll = deadReckon(a, now), xy = project(ll[0], ll[1]);
           if (xy[0] < -50 || xy[0] > W + 50 || xy[1] < -20 || xy[1] > H + 20) continue;
           var kind = kindOf(a.cat, a.type, a.mil), k = a.yvr ? 1.2 : 1;
-          var sh = ZOOM <= 1 && !a.ground ? shadowAt(a, now) : null;
-          if (sh) {   // the higher, the further its shadow falls; they meet at touchdown
-            var ga = ctx.globalAlpha;
-            ctx.globalAlpha = ga * SHADOW_ALPHA * sh.fade; ctx.filter = "blur(" + SHADOW_BLUR + "px)";
-            body(xy[0] + sh.off, xy[1] + sh.off, a.track, kind, k, DIM, SHADOW_BLUR);
-            ctx.globalAlpha = ga; ctx.filter = "none";
-          }
           body(xy[0], xy[1], a.track, kind, k, a.yvr && !trk ? DOT : DIM);
           var lx = xy[0] + Math.max(12, kind.len * k / 2 + 6);
           if (a.label) ctx.fillText(a.label, lx, xy[1]);
@@ -1206,6 +1180,7 @@
       }
       ctx.globalAlpha = 1;
       drawTracked(now);
+      syncSpin();
       if (trk) renderPanel();
     }
     // Ships under the planes: faint trail, then the silhouette along heading.
@@ -1292,7 +1267,7 @@
     // behind centre, so it flies through the middle; once it's TRK_BOX past centre
     // (or after TRK_REPAN_MS, e.g. parked) the view slides ahead again. Zoom: REGION near either end of its route, else CONTINENT.
     var TRK_OTHERS_ALPHA = 0.5, TRK_LEAD = 0.3, TRK_BOX = 0.16, TRK_REPAN_MS = 10 * 60000, TRK_NEAR_NM = 150;
-    var SLIDE_MS = 2000, SLIDE_STEP_MS = 40;
+    var SLIDE_MS = 2000, SLIDE_STEP_MS = 80;
     var atCb = null;   // atAirport(cb): cb(field, label) when the tracked plane is at another airport
     var trk = null, sch = null, trkTimer = null, slide = null, slideTimer = null;
     var panel = document.createElement("div");
@@ -1491,7 +1466,6 @@
         canvas.style.display = "block"; spin.style.display = "block";
         draw(); fetchNow(); fetchShips();
         shipTimer = setInterval(fetchShips, SHIP_MS);
-        spinTimer = setInterval(function () { if (!document.hidden) spinFrame(); }, SPIN_MS);
         fetchTimer = setInterval(fetchNow, FETCH_MS);
         drawTimer = setInterval(function () { if (!document.hidden) draw(); }, DRAW_MS);
         if (trk) { trkPoll(); trkTimer = setInterval(trkPoll, FETCH_MS); }
@@ -1591,7 +1565,8 @@
         shown = false; syncRadar();
         canvas.style.display = "none"; spin.style.display = "none";
         clearInterval(shipTimer); shipTimer = null;
-        clearInterval(fetchTimer); clearInterval(drawTimer); clearInterval(spinTimer); fetchTimer = drawTimer = spinTimer = null;
+        clearInterval(fetchTimer); clearInterval(drawTimer); fetchTimer = drawTimer = null;
+        syncSpin();
         clearInterval(trkTimer); trkTimer = null; stopSlide(); renderPanel();
       }
     };
@@ -1687,8 +1662,6 @@
     assert.deepStrictEqual(metarTiles({ wdir: 350, wspd: 20, wgst: 30, cover: "CLR" })[1], { value: "37-56", unit: "KM/H", label: "N WINDS" });
     assert.deepStrictEqual(metarTiles({})[1], { value: "—", unit: "", label: "WINDS" });
     assert.ok(metarCard({ wxString: "<script>" }).indexOf('<script>') < 0);
-    assert.deepStrictEqual(weatherIcons({ cover: "BKN" }), ["cloud"]);
-    assert.deepStrictEqual(weatherIcons({ wxString: "TSRA BR", cover: "BKN" }), ["storm", "rain", "fog", "cloud"]);
     assert.ok(metarCard({ wxString: "-SHRA BR", cover: "BKN" }).indexOf("LIGHT RAIN SHOWERS  ·  MIST  ·  MOSTLY CLOUDY") >= 0);
     assert.ok(metarCard({ wdir: 90, wspd: 6, wgst: 12, visib: "10+" }).indexOf("WIND 11-22 KM/H FROM E  ·  VIS 16+ KM") >= 0);
     assert.ok(metarCard({ wdir: "VRB", wspd: 3 }).indexOf("VARIABLE WIND 6 KM/H") >= 0);
@@ -1699,11 +1672,6 @@
     assert.strictEqual(wxWords("XXYY"), "XXYY", "unknown: as sent");
     var r26 = { a: { lat: 49.2, lon: -123.16 }, b: { lat: 49.2, lon: -123.2 } };   // east-west runway, ~1.6nm
     assert.strictEqual(runwayUse({ lat: 49.2, lon: -123.18, track: 270, ground: true, gs: 120 }, r26), 1, "rolling on it");
-    assert.strictEqual(shadowAt({ alt: 2500, vr: 0, t: 0 }, 0), null, "too high");
-    var s1 = shadowAt({ alt: 1000, vr: -600, t: 0 }, 30000);
-    assert.ok(Math.abs(s1.off - 24 * 700 / 2000) < 1e-9 && s1.fade === 1, "carried down 300ft in 30s");
-    assert.ok(Math.abs(shadowAt({ alt: 1900, vr: 0, t: 0 }, 0).fade - 1 / 3) < 1e-9, "fading in near the top");
-    assert.strictEqual(shadowAt({ alt: 100, vr: -900, t: 0 }, 60000).off, 0, "never below the ground");
     var dRoute = { dest: "YYZ", to: { lat: 43.68, lon: -79.63 } }, sea = { iata: "SEA", city: "Seattle", lat: 47.45, lon: -122.31 }, pdx = { iata: "PDX", city: "Portland", lat: 45.59, lon: -122.6 };
     assert.strictEqual(divertTo({ lat: 48.2, lon: -122.0, track: 200, vr: -1500, alt: 15000 }, dRoute, [sea, pdx]).to.iata, "SEA", "turned back south: SEA ahead");
     assert.strictEqual(divertTo({ lat: 48.2, lon: -122.0, track: 90, vr: 0, alt: 35000 }, dRoute, [sea, pdx]), null, "still flying to YYZ");

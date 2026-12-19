@@ -23,8 +23,8 @@ body { overflow: visible; }   /* clip at the screen only: the drift moves body, 
   width: 2px; height: 2px; opacity: 0.01; z-index: -1; pointer-events: none;
 }
 
+#clock-group { position: fixed; top: 30px; right: 54px; z-index: 2; display: flex; flex-direction: column; align-items: flex-end; max-width: calc(var(--screen-w, 1920px) - 108px); }
 #clock {
-  position: fixed; top: 30px; right: 54px;
   font-size: 46px; font-weight: 700; letter-spacing: 4px; color: var(--dim);  /* static: same as column headers */
   transition: opacity 1.2s ease;   /* smooth fade for the periodic OLED wash */
 }
@@ -32,7 +32,6 @@ body { overflow: visible; }   /* clip at the screen only: the drift moves body, 
 /* Away from YVR: the airport's local time, small, under ours ("+1": a day ahead of Vancouver). */
 #clock-local sup { font-size: 14px; margin-left: 4px; }
 #clock-local {
-  position: fixed; top: 86px; right: 56px;
   font-size: 20px; font-weight: 700; letter-spacing: 3px; color: var(--dim);
   transition: opacity 1.2s ease;
 }
@@ -93,14 +92,10 @@ html:not(.mobile) #mode-title .ap { margin-left: 36px; }
 /* API errors sit above the weather card. */
 #api-error { display: none; position: fixed; left: 56px; top: 8px; z-index: 6; color: var(--dim); font-size: 20px; font-weight: 700; letter-spacing: 3px; white-space: nowrap; filter: brightness(var(--k)); }
 #wx-metar {
-  display: none; position: fixed; left: 56px; top: 34px; z-index: 2;
-  width: 760px; max-width: calc(var(--screen-w, 1920px) - 112px); color: var(--dim);
+  display: none; max-width: 760px; margin-top: 6px; color: var(--dim); text-align: right;
   font-weight: 700; letter-spacing: 2px; line-height: 1.3;
 }
-.wx-heading { display: flex; align-items: center; gap: 16px; color: var(--fg); }
-.wx-heading strong { font-size: 52px; }
-.wx-icon { display: inline-block; flex: 0 0 42px; width: 42px; height: 42px; color: var(--fg); }
-.wx-icon svg { display: block; width: 100%; height: 100%; }
+.wx-heading { font-size: 24px; overflow-wrap: anywhere; }
 .wx-details { font-size: 18px; overflow-wrap: anywhere; }
 
 /* Map menu (OK on the map): icon + ON/OFF per option, bottom right; hides after 7s idle. */

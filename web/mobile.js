@@ -221,7 +221,7 @@
   // Gestures. While fingers are down the map canvases only move by CSS; the map is told once, when they lift
   // (one redraw, one traffic fetch). Drag pans, pinch zooms a level or two, double-tap zooms in there; a tap on a
   // plane tracks it, on an airport switches to it.
-  var SKIP = "#m-top, #m-sug, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-pager, #m-trkclose, #m-share, #m-back, #m-kb, #track-panel, #settings, #alert, #wx-metar";
+  var SKIP = "#m-top, #m-sug, #m-tabs, #m-zoom, #m-fab, #m-quick, #m-pager, #m-trkclose, #m-share, #m-back, #m-kb, #track-panel, #settings, #alert, #clock-group";
   var canvases = function () { return document.querySelectorAll("canvas.map"); };
   function xform(t, origin) { [].forEach.call(canvases(), function (c) { c.style.transformOrigin = origin || "0 0"; c.style.transform = t; }); }
   function pts() { return Object.keys(ptr).map(function (k) { return ptr[k]; }); }
