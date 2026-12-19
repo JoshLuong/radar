@@ -772,6 +772,7 @@
     }
     function showMenu(open, slide) {
       menuOpen = open;
+      document.documentElement.classList.toggle("map-menu-open", open);
       if (!open) zoomPick = null;
       clearTimeout(menuTimer);
       if (map) renderZoomPick();
@@ -1068,6 +1069,7 @@
       if (alertFocus === 0 && map) {
         if (!mapOn) { setMap(true); restartCycle(); }
         map.track({ hex: a.hex, cs: a.cs, query: a.cs || a.reg || a.hex.toUpperCase(),
+                     notice: a.kind === "rare" ? a.title : "",
                      atc: farEmergency(a) && window.FlightATC ? window.FlightATC.nearest(a.lat, a.lon) : null,
                      zoom: a.kind === "spotter" ? 0 : a.kind === "emergency" ? 1 : null });   // overhead: CLOSE; emergency: LOCAL
       }

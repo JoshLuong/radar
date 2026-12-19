@@ -16,7 +16,7 @@
   var CENTER = { lat: 49.1947, lon: -123.1792 }, ZOOM = HOME_ZOOM;
   var PX_PER_NM = SCREEN_H / ZOOM_NM[HOME_ZOOM];
   function setCenter(lat, lon, zoom) { CENTER = { lat: lat, lon: lon }; ZOOM = zoom; PX_PER_NM = SCREEN_H / ZOOM_NM[zoom]; }
-  var FETCH_MS = 10000, DRAW_MS = 1000;
+  var FETCH_MS = 10000, DRAW_MS = 1000, TRK_LOST_MS = 60000;
   var MAX_COAST_S = 30;                             // stop extrapolating stale positions
 
   // Weather radar: Environment Canada MSC GeoMet (free, open licence, CORS),
@@ -308,10 +308,13 @@
   var WX_WORDS = { RA: "RAIN", SN: "SNOW", DZ: "DRIZZLE", FG: "FOG", BR: "MIST", HZ: "HAZE", FU: "SMOKE", GR: "HAIL", GS: "HAIL",
                    PL: "ICE PELLETS", SG: "SNOW GRAINS", UP: "PRECIP", FZ: "FREEZING", BL: "BLOWING", MI: "SHALLOW", SH: "SHOWERS", TS: "THUNDERSTORM", VC: "NEARBY" };
   function wxWords(s) {
-    var t = (s || "").split(" ")[0], lead = t[0] === "-" ? "LIGHT " : t[0] === "+" ? "HEAVY " : "", codes = t.replace(/^[-+]/, "").match(/../g) || [];
-    var late = function (c) { return c === "SH" || c === "TS" || c === "VC"; };   // "-SHRA" reads LIGHT RAIN SHOWERS
-    var words = codes.filter(function (c) { return !late(c); }).concat(codes.filter(late)).map(function (c) { return WX_WORDS[c]; });
-    return words.every(Boolean) && words.length ? lead + words.join(" ") : t;
+    return (s || "").trim().split(/\s+/).filter(Boolean).map(function (t) {
+      var lead = t[0] === "-" ? "LIGHT " : t[0] === "+" ? "HEAVY " : "";
+      var codes = t.replace(/^[-+]/, "").match(/../g) || [];
+      var late = function (c) { return c === "SH" || c === "TS" || c === "VC"; };
+      var words = codes.filter(function (c) { return !late(c); }).concat(codes.filter(late)).map(function (c) { return WX_WORDS[c]; });
+      return words.every(Boolean) && words.length ? lead + words.join(" ") : t;
+    }).join("  ·  ");
   }
   function kmh(kt) { return Math.round(kt * 1.852); }
   var COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
@@ -322,14 +325,51 @@
     (m.clouds || []).forEach(function (l) { if (rank.indexOf(l.cover) > rank.indexOf(worst)) worst = l.cover; });
     return SKY[worst] || "";
   }
-  // METAR -> lines: "LIGHT RAIN  10°C" (or the sky when dry) / "SE WINDS 20 KM/H" / "VISIBILITY 13 KM".
-  function metarLines(m) {
-    var sky = skyOf(m), wx = m.wxString ? wxWords(m.wxString) : "", t = m.temp != null ? Math.round(m.temp) + "\u00b0C" : "";
-    var gust = m.wgst ? "-" + kmh(m.wgst) : "";
-    var wind = !m.wspd ? "CALM" : (m.wdir === "VRB" ? "VARIABLE" : COMPASS[Math.round(m.wdir / 45) % 8]) + " WINDS " + kmh(m.wspd) + gust + " KM/H";
-    var plus = typeof m.visib === "string" && /\+$/.test(m.visib), sm = parseFloat(m.visib);   // "10+": at least
-    return [[wx || sky, t].filter(Boolean).join("  "), wind,   // rain/snow: cloud goes without saying
-            isNaN(sm) ? "" : "VISIBILITY " + km(sm) + (plus ? "+" : "") + " KM"].filter(Boolean);
+  // The weather card keeps the METAR's conditions, wind gusts and visibility limits.
+  function metarTiles(m) {
+    var sky = skyOf(m), wx = m.wxString ? wxWords(m.wxString) : "";
+    var temp = m.temp != null ? Math.round(m.temp) + "\u00b0C" : "—";
+    var speed = m.wspd == null ? "—" : m.wspd === 0 ? "CALM" : String(kmh(m.wspd)) + (m.wgst ? "-" + kmh(m.wgst) : "");
+    var direction = m.wdir === "VRB" ? "VARIABLE" : m.wdir != null ? COMPASS[Math.round(m.wdir / 45) % 8] : "";
+    var windLabel = m.wspd ? [direction, "WINDS"].filter(Boolean).join(" ") : "WINDS";
+    var plus = typeof m.visib === "string" && /\+$/.test(m.visib), sm = parseFloat(m.visib);
+    return [
+      { value: temp, unit: "", label: [wx, sky].filter(Boolean).join("  ·  ") || "CONDITIONS" },
+      { value: speed, unit: m.wspd ? "KM/H" : "", label: windLabel },
+      { value: isNaN(sm) ? "—" : km(sm) + (plus ? "+" : ""), unit: isNaN(sm) ? "" : "KM", label: "VISIBILITY" }
+    ];
+  }
+  function weatherIcons(m) {
+    var wx = (m.wxString || "").toUpperCase(), sky = skyOf(m), icons = [];
+    if (/TS/.test(wx)) icons.push("storm");
+    if (/SN|SG|PL|GR|GS/.test(wx)) icons.push("snow");
+    if (/RA|DZ/.test(wx)) icons.push("rain");
+    if (/FG|BR|HZ|FU/.test(wx)) icons.push("fog");
+    var skyIcon = { "CLEAR": "sun", "MOSTLY CLEAR": "sun", "PARTLY CLOUDY": "cloud", "MOSTLY CLOUDY": "cloud", "OVERCAST": "cloud", "SKY HIDDEN": "cloud" }[sky];
+    if (skyIcon) icons.push(skyIcon);
+    return icons;
+  }
+  var WEATHER_ICONS = {
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5L19 19M19 5l-1.5 1.5M6.5 17.5L5 19"/>',
+    cloud: '<path d="M6 19h12.5a3.5 3.5 0 0 0 .1-7A6.5 6.5 0 0 0 6 10.5 4.3 4.3 0 0 0 6 19z"/>',
+    rain: '<path d="M6 15h12.5a3.5 3.5 0 0 0 .1-7A6.5 6.5 0 0 0 6 6.5 4.3 4.3 0 0 0 6 15zM8 18l-1 3M13 18l-1 3M18 18l-1 3"/>',
+    snow: '<path d="M12 2v20M3.3 7l17.4 10M3.3 17L20.7 7M9.5 4.5L12 7l2.5-2.5M9.5 19.5L12 17l2.5 2.5M4.5 9.5L8 10l-1.3-3.3M19.5 14.5L16 14l1.3 3.3M4.5 14.5L8 14l-1.3 3.3M19.5 9.5L16 10l1.3-3.3"/>',
+    fog: '<path d="M3 8h18M5 12h14M3 16h18"/>',
+    storm: '<path d="M6 14h12.5a3.5 3.5 0 0 0 .1-7A6.5 6.5 0 0 0 6 5.5 4.3 4.3 0 0 0 6 14zM13 14l-3 4h3l-2 4"/>'
+  };
+  function metarCard(m) {
+    var tiles = metarTiles(m), condition = tiles[0].label === "CONDITIONS" ? "" : tiles[0].label;
+    var direction = tiles[1].label.replace(/ ?WINDS$/, "");
+    var wind = tiles[1].value === "CALM" ? "CALM" :
+      (direction === "VARIABLE" ? "VARIABLE WIND " : "WIND ") + tiles[1].value +
+      (tiles[1].unit ? " " + tiles[1].unit : "") + (direction && direction !== "VARIABLE" ? " FROM " + direction : "");
+    var visibility = "VIS " + tiles[2].value + (tiles[2].unit ? " " + tiles[2].unit : "");
+    var icons = weatherIcons(m).map(function (icon) {
+      return '<span class="wx-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">' + WEATHER_ICONS[icon] + '</svg></span>';
+    }).join("");
+    return '<div class="wx-heading">' + icons +
+      '<strong>' + cardText(tiles[0].value) + '</strong></div><div class="wx-details">' +
+      [condition, wind, visibility].filter(Boolean).map(cardText).join('  ·  ') + '</div>';
   }
   function pt(e) { return e && e.lat != null ? e : null; }
   // Today's schedule (board or AeroDataBox: {dep, arr} rows with .at = IATA) -> a route, ends placed when known.
@@ -358,6 +398,55 @@
     return [label, (a.city || d.at || "?").toUpperCase() + "  TO  " + (d.city || a.at || "?").toUpperCase(),
             [end(d, "DEP"), end(a, "ARR")].filter(Boolean).join("  \u00b7  "), "NO LIVE POSITION" + (st ? "  \u00b7  " + st : "")].filter(Boolean);
   }
+  function cardText(value) {
+    return String(value == null ? "" : value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function cardRoute(r, times, f, divert) {
+    var from = r && r.from, to = r && r.to;
+    var dep = times && times.dep, arr = times && times.arr;
+    var origin = (r && r.origin) || (dep && dep.at), dest = (r && r.dest) || (arr && arr.at);
+    if (!(from || to || origin || dest || (dep && dep.time) || (arr && arr.time))) return "";
+    var endpoint = function (code, city, time, tag) {
+      return '<div class="track-end"><strong>' + cardText(code || "?") + '</strong><span>' + cardText(city || "") + '</span>' +
+        (time && time.time ? '<span>' + tag + ' ' + cardText(time.time) + '</span>' : '') + '</div>';
+    };
+    var progress = "", remain = "";
+    if (f && !f.ground && to && pt(to) && f.gs > 50) {
+      var nm = bearingDist(f, to)[1], mins = Math.round(nm / f.gs * 60);
+      remain = Math.round(nm).toLocaleString("en-US") + ' NM  ·  ~' + (mins >= 60 ? Math.floor(mins / 60) + 'H ' : '') + (mins % 60) + 'M LEFT';
+      if (from && pt(from) && !divert) {
+        var total = bearingDist(from, to)[1];
+        if (total > 0) progress = '<i style="width:' + Math.round(Math.max(0, Math.min(1, 1 - nm / total)) * 100) + '%"></i>';
+      }
+    }
+    return '<div class="track-route">' + endpoint(origin, (from && from.city) || (arr && arr.city), dep, 'DEP') +
+      '<div class="track-journey"><span>' + cardText(remain) + '</span><div class="track-line">' + progress + '</div></div>' +
+      endpoint(dest, (to && to.city) || (dep && dep.city), arr, 'ARR') + '</div>';
+  }
+  function trackCard(t, now, aircraft, atc, emergency) {
+    var f = t.fix, r = t.route, esc = cardText;
+    if (!f || !t.ready) return '<div class="track-state"><strong>' + esc(t.label) + '</strong><span>SEARCHING</span></div>';
+    if (now - t.seen > TRK_LOST_MS) return '<div class="track-state"><strong>' + esc(t.label) + '</strong><span>NO SIGNAL</span></div>';
+    var vip = aircraft && aircraft.vip({ flight: f.cs, r: f.reg });
+    var owner = aircraft && aircraft.describe(f);
+    var badge = [emergency || (f.squawk ? 'SQUAWK ' + f.squawk : ''), t.notice, vip && vip.name, vip && vip.who, owner].filter(Boolean);
+    var type = f.type && (aircraft ? aircraft.typeName(f.type) : f.type);
+    var description = [r && r.airline, type, f.reg].filter(Boolean).join('  ·  ');
+    var metric = function (value, label) { return '<div class="track-metric"><strong>' + esc(value) + '</strong><span>' + label + '</span></div>'; };
+    var metrics = f.ground ? metric('ON GROUND', 'STATUS') + metric(f.gs == null ? '—' : Math.round(f.gs) + ' KT', 'GROUND SPEED') :
+      metric(f.alt == null ? '—' : Math.round(f.alt).toLocaleString('en-US') + ' FT', 'ALTITUDE') +
+      metric(f.vr == null ? '—' : (f.vr > 0 ? '▲ ' : f.vr < 0 ? '▼ ' : '') + Math.abs(Math.round(f.vr)).toLocaleString('en-US') + ' FPM', 'VERTICAL SPEED') +
+      metric(f.gs == null ? '—' : Math.round(f.gs) + ' KT', 'GROUND SPEED');
+    var details = [];
+    (t.emLog || []).forEach(function (line) { details.push(line); });
+    var radio = atc ? '<div class="track-radio">RADIO  ' + (atc.state === 'LIVE' ? '<i class="track-live"></i>' : '') + esc(atc.state) + '  ·  ' + esc(atc.name) + '</div>' : '';
+    var diversion = t.divert ? '<div class="track-divert">' + esc(!t.divert.to ? 'DIVERTING' : (t.divert.back ? 'RETURNING TO ' : 'DIVERTING TO ') + t.divert.to.city.toUpperCase() + '?') + '</div>' : '';
+    var landing = t.landing && !(r && (r.dest || r.to)) ? '<div class="track-detail">POSSIBLE ARRIVAL  ' + esc(t.landing.city) + '?</div>' : '';
+    return '<div class="track-main">' + (badge.length ? '<div class="track-badge">' + badge.map(function (x) { return '<div>' + esc(x) + '</div>'; }).join('') + '</div>' : '') +
+      '<div class="track-flight"><strong>' + esc(t.label) + '</strong><span>' + esc(description) + '</span>' + radio + '</div>' +
+      '<div class="track-metrics">' + metrics + '</div></div>' +
+      (details.length ? '<div class="track-detail">' + details.map(esc).join('  ·  ') + '</div>' : '') + landing + diversion + cardRoute(r, t.times, f, t.divert);
+  }
   // The plane doesn't fit the route: >OFF_NM off the line between its ends, or well clear of both and heading away.
   var OFF_NM = 150, EARTH_NM = 3440.065;
   function offTrack(f, r) {
@@ -368,6 +457,14 @@
     if (xt > OFF_NM) return true;
     var turn = Math.abs(((f.track - toB[0]) % 360 + 540) % 360 - 180);
     return !f.ground && f.gs > 150 && f.track != null && turn > 120 && d13[1] > 100 && toB[1] > 100;
+  }
+  // Which feed the plane is likely on: near either end of its route, that airport's (approach/tower there);
+  // else the one nearest the plane. nearest(lat, lon) -> ICAO.
+  var RADIO_END_NM = 60;
+  function radioFor(f, r, nearest) {
+    var ends = [r && pt(r.to), r && pt(r.from)].filter(Boolean).map(function (e) { return [e, bearingDist({ lat: f.lat, lon: f.lon }, e)[1]]; })
+      .filter(function (x) { return x[1] <= RADIO_END_NM; }).sort(function (a, b) { return a[1] - b[1]; });
+    return (ends[0] && nearest(ends[0][0].lat, ends[0][0].lon)) || nearest(f.lat, f.lon);
   }
   // Where OpenSky saw it take off, cross-checked with the route: null when the route agrees (or no takeoff was
   // seen, first point high), else the field it left from ({iata, lat, lon, city}; iata "" if none within FIELD_NM).
@@ -692,12 +789,11 @@
     var AWC_BASE = window.FlightAPI.base("/awc", "https://aviationweather.gov");
     var metarEl = document.createElement("div"); metarEl.id = "wx-metar"; document.body.appendChild(metarEl);
     var metar = null, metarAt = 0, metarIcao = "";
-    // Top left, styled like the tracker's panel, which takes the spot while tracking.
     function renderMetar() {
       var on = shown && layers.info && metar && !trk;
       metarEl.style.display = on ? "block" : "none";
       if (!on) return;
-      var html = metarLines(metar).map(function (l) { return "<div>" + l + "</div>"; }).join("");
+      var html = metarCard(metar);
       if (metarEl.innerHTML !== html) metarEl.innerHTML = html;
     }
     function loadMetar() {
@@ -1195,7 +1291,7 @@
     // parks it on one spot (OLED). Each view puts it TRK_LEAD of the half-screen
     // behind centre, so it flies through the middle; once it's TRK_BOX past centre
     // (or after TRK_REPAN_MS, e.g. parked) the view slides ahead again. Zoom: REGION near either end of its route, else CONTINENT.
-    var TRK_OTHERS_ALPHA = 0.5, TRK_LEAD = 0.3, TRK_BOX = 0.16, TRK_REPAN_MS = 10 * 60000, TRK_NEAR_NM = 150, TRK_LOST_MS = 60000;
+    var TRK_OTHERS_ALPHA = 0.5, TRK_LEAD = 0.3, TRK_BOX = 0.16, TRK_REPAN_MS = 10 * 60000, TRK_NEAR_NM = 150;
     var SLIDE_MS = 2000, SLIDE_STEP_MS = 40;
     var atCb = null;   // atAirport(cb): cb(field, label) when the tracked plane is at another airport
     var trk = null, sch = null, trkTimer = null, slide = null, slideTimer = null;
@@ -1236,10 +1332,10 @@
           if (em && !trk.radioSet && A) { trk.radioSet = true; if (!A.isOn()) { A.toggle(true); trk.radioWasOff = true; } }   // listen in; trackStop puts it back
           trk.divert = em ? divertTo(f, trk.route, ports(), guessFields()) : null;
           // The radio follows the plane: the tower (with a feed) nearest the divert/return airport once known, else
-          // nearest the plane. A position-based change waits for a second poll in agreement, so a border doesn't flap it.
+          // radioFor's pick. A position-based change waits for a second poll in agreement, so a border doesn't flap it.
           var dv = trk.divert && trk.divert.to;
           if (A) {
-            var want = (dv && A.nearest(dv.lat, dv.lon)) || A.nearest(f.lat, f.lon), cur = trk.atc || window.FlightAPI.airport().icao;
+            var want = (dv && A.nearest(dv.lat, dv.lon)) || radioFor(f, trk.route, A.nearest), cur = trk.atc || window.FlightAPI.airport().icao;
             if (want && want !== cur) {
               if (dv || trk.radioCand === want) { trk.atc = want; A.setAirport(want); trk.radioCand = null; } else trk.radioCand = want;
             } else trk.radioCand = null;
@@ -1332,55 +1428,34 @@
       body(xy[0], xy[1], f.track, kindOf(f.cat, f.type, f.dbFlags & 1), 1.5, DOT);
       ctx.fillStyle = DOT; ctx.font = "700 22px 'Helvetica Neue', Arial, sans-serif";
       ctx.fillText(trk.label, xy[0] + 34, xy[1]);
+      if (window.FlightATC && window.FlightATC.isOn() && f.cs && f.cs !== trk.label) {
+        ctx.font = "700 10px 'Helvetica Neue', Arial, sans-serif";
+        ctx.fillStyle = DIM; ctx.fillText(f.cs, xy[0] + 34, xy[1] + 15);
+      }
       ctx.font = "700 18px 'Helvetica Neue', Arial, sans-serif";
       var out = Math.abs(xy[0] - W / 2) > W * TRK_BOX || Math.abs(xy[1] - (H - coverB) / 2) > (H - coverB) * TRK_BOX;
       if (!slide && trk.locked && (out || now - trk.lastPan > TRK_REPAN_MS)) setTimeout(function () { if (trk && !slide) repan(false); }, 0);
     }
-    function paint(lines) {
-      var html = lines.map(function (l, i) { return "<div" + (i ? "" : ' class="big"') + ">" + l.replace(/&/g, "").replace(/<(?!\/?small>)/g, "") + "</div>"; }).join("");
-      if (panelBody.innerHTML !== html) panelBody.innerHTML = html;   // redrawn every frame (radio state), touched only on change
-    }
     function renderPanel() {
       renderMetar();
       panel.style.display = shown && (trk || sch) ? "block" : "none";
-      if (!trk && sch) { paint(schedLines(sch.label, sch.legs, Date.now())); return; }
-      if (!trk) return;
-      var f = trk.fix, r = trk.route, lines = [trk.label + (f && f.cs && f.cs !== trk.label ? "<small>" + f.cs + "</small>" : "")];   // radio callsign beside, smaller
-      var dest = (r && ((r.to && r.to.city) || r.dest)) || (trk.landing ? trk.landing.city + "?" : "?");
-      if (r && (r.from || r.to)) lines.push(((r.from && r.from.city) || r.origin || "?").toUpperCase() + "  TO  " + dest.toUpperCase());
-      if (r && r.airline) lines.push(r.airline.toUpperCase());
-      var tm = trk.times, end = function (e, tag) { return e && e.time ? tag + " " + e.time + (e.at ? " " + e.at : "") : ""; };
-      var times = tm ? [end(tm.dep, "DEP"), end(tm.arr, "ARR")].filter(Boolean).join("  \u00b7  ") : "";
-      if (times) lines.push(times);
-      var hold = !trk.ready;   // one reveal, once the route and times are in
-      if (hold) lines = [lines[0]];
-      if (!f || hold) lines.push("SEARCHING");
-      else {
-        var em = emOf(f);
-        if (em) lines.push(em);   // no source says when the squawk began
-        else if (f.squawk) lines.push("SQUAWK " + f.squawk);
-        (trk.emLog || []).forEach(function (l) { lines.push(l); });
-        var FA = window.FlightAircraft, v = FA && FA.vip({ flight: f.cs, r: f.reg });
-        if (v) lines.push(v.name + "  \u00b7  " + v.who);
-        if (f.type || f.reg) lines.push([FA ? FA.typeName(f.type) : f.type, f.reg].filter(Boolean).join("  \u00b7  "));
-        var owner = FA && FA.describe(f);
-        if (owner) lines.push(owner);
-        lines.push(f.ground ? "ON GROUND  " + Math.round(f.gs || 0) + "KT" :
-          "ALT " + Math.round(f.alt || 0).toLocaleString("en-US") + "FT" + (f.vr ? "  " + (f.vr > 0 ? "\u25b2" : "\u25bc") + Math.abs(Math.round(f.vr)) + "FPM" : ""));
-        if (!f.ground) lines.push("GS " + Math.round(f.gs || 0) + "KT  \u00b7  HDG " + String(Math.round(f.track || 0)).padStart(3, "0") + "\u00b0");
-        if (!f.ground && r && pt(r.to) && f.gs > 50) {   // straight-line distance at today's speed: a rough guide
-          var nm = bearingDist({ lat: f.lat, lon: f.lon }, r.to)[1], mins = Math.round(nm / f.gs * 60);
-          lines.push(Math.round(nm).toLocaleString("en-US") + "NM TO GO  \u00b7  " + (mins >= 60 ? Math.floor(mins / 60) + "H " : "") + (mins % 60) + "M LEFT");
-        }
+      if (!trk && !sch) return;
+      var html;
+      if (sch) {
+        var lines = schedLines(sch.label, sch.legs, Date.now());
+        var route = scheduledRoute(sch.legs, null) || {
+          origin: sch.legs.dep.at, dest: sch.legs.arr.at,
+          from: { city: sch.legs.arr.city || sch.legs.dep.at }, to: { city: sch.legs.dep.city || sch.legs.arr.at }
+        };
+        html = '<div class="track-main"><div class="track-flight"><strong>' + cardText(sch.label) + '</strong><span>' + cardText(lines[lines.length - 1]) + '</span></div></div>' +
+          cardRoute(route, sch.legs, null, null);
+      } else {
         var atc = window.FlightATC && window.FlightATC.current();
-        if (atc) {   // which tower you're hearing (a far emergency switches to the nearest feed)
-          var port = ports().filter(function (p) { return p.icao === atc.icao; })[0];
-          lines.push("RADIO  " + [port ? port.city.toUpperCase() : atc.icao, atc.kind].filter(Boolean).join(" ") + "  \u00b7  " + atc.state);
-        }
-        if (trk.divert) lines.push(!trk.divert.to ? "DIVERTING" : (trk.divert.back ? "RETURNING TO " : "DIVERTING TO ") + trk.divert.to.city.toUpperCase() + "?");   // last: the route line at the top stays the original
-        if (Date.now() - trk.seen > TRK_LOST_MS) lines.push("NO SIGNAL");
+        var port = atc && ports().filter(function (p) { return p.icao === atc.icao; })[0];
+        var radio = atc && { state: atc.state, name: [port ? port.city.toUpperCase() : atc.icao, atc.kind].filter(Boolean).join(" ") };
+        html = trackCard(trk, Date.now(), window.FlightAircraft, radio, emOf(trk.fix));
       }
-      paint(lines);
+      if (panelBody.innerHTML !== html) panelBody.innerHTML = html;
     }
     // restore: back to the view from before tracking began (the menu's X, Back).
     function trackStop(restore) {
@@ -1468,7 +1543,7 @@
         if (found.scheduled) { trackStop(); sch = { label: found.query, legs: found.scheduled }; renderPanel(); return; }
         var back = trk ? trk.back : { lat: CENTER.lat, lon: CENTER.lon, zoom: ZOOM };   // switching flights keeps the original view
         trackStop();
-        trk = { back: back, atc: found.atc, hex: found.hex, label: found.query, fix: null, route: null, seen: 0, lastPan: 0, locked: false, manual: false, zoom: found.zoom };
+        trk = { back: back, atc: found.atc, hex: found.hex, label: found.query, notice: found.notice, fix: null, route: null, seen: 0, lastPan: 0, locked: false, manual: false, zoom: found.zoom };
         try { window.localStorage.setItem("lastTrack", JSON.stringify({ hex: found.hex, cs: found.cs || "", query: found.query, at: Date.now() })); } catch (e) {}   // the TRACK keyboard offers it again
         if (found.atc && window.FlightATC) window.FlightATC.setAirport(found.atc);
         renderPanel(); trkPoll();
@@ -1600,11 +1675,25 @@
     assert.strictEqual(inside({ n: 49.5, s: 48.5, w: -123.5, e: -122.5 }, wb), true);
     assert.strictEqual(inside({ n: 50.5, s: 48.5, w: -123.5, e: -122.5 }, wb), false);
     var mt = { wdir: 150, wspd: 11, visib: 8, temp: 10, wxString: "RA", fltCat: "MVFR", clouds: [{ cover: "BKN", base: 1700 }, { cover: "OVC", base: 2700 }] };
-    assert.deepStrictEqual(metarLines(Object.assign({ cover: "OVC" }, mt)), ["RAIN  10\u00b0C", "SE WINDS 20 KM/H", "VISIBILITY 13 KM"]);
-    assert.deepStrictEqual(metarLines({ wdir: "VRB", wspd: 3, visib: "10+", clouds: [{ cover: "FEW", base: 3000 }, { cover: "SCT", base: 9000 }] }), ["PARTLY CLOUDY", "VARIABLE WINDS 6 KM/H", "VISIBILITY 16+ KM"]);
-    assert.deepStrictEqual(metarLines({ wdir: 0, wspd: 0, visib: 0.25, temp: -2.4, wxString: "FZFG", cover: "OVX" }), ["FREEZING FOG  -2\u00b0C", "CALM", "VISIBILITY 0.4 KM"]);
-    assert.strictEqual(metarLines({ wdir: 350, wspd: 20, wgst: 30, cover: "CLR" })[1], "N WINDS 37-56 KM/H");
-    assert.strictEqual(wxWords("-SHRA BR"), "LIGHT RAIN SHOWERS");
+    assert.deepStrictEqual(metarTiles(Object.assign({ cover: "OVC" }, mt)), [
+      { value: "10°C", unit: "", label: "RAIN  ·  OVERCAST" }, { value: "20", unit: "KM/H", label: "SE WINDS" }, { value: "13", unit: "KM", label: "VISIBILITY" }
+    ]);
+    assert.deepStrictEqual(metarTiles({ wdir: "VRB", wspd: 3, visib: "10+", clouds: [{ cover: "FEW", base: 3000 }, { cover: "SCT", base: 9000 }] }), [
+      { value: "—", unit: "", label: "PARTLY CLOUDY" }, { value: "6", unit: "KM/H", label: "VARIABLE WINDS" }, { value: "16+", unit: "KM", label: "VISIBILITY" }
+    ]);
+    assert.deepStrictEqual(metarTiles({ wdir: 0, wspd: 0, visib: 0.25, temp: -2.4, wxString: "FZFG", cover: "OVX" }), [
+      { value: "-2°C", unit: "", label: "FREEZING FOG  ·  SKY HIDDEN" }, { value: "CALM", unit: "", label: "WINDS" }, { value: "0.4", unit: "KM", label: "VISIBILITY" }
+    ]);
+    assert.deepStrictEqual(metarTiles({ wdir: 350, wspd: 20, wgst: 30, cover: "CLR" })[1], { value: "37-56", unit: "KM/H", label: "N WINDS" });
+    assert.deepStrictEqual(metarTiles({})[1], { value: "—", unit: "", label: "WINDS" });
+    assert.ok(metarCard({ wxString: "<script>" }).indexOf('<script>') < 0);
+    assert.deepStrictEqual(weatherIcons({ cover: "BKN" }), ["cloud"]);
+    assert.deepStrictEqual(weatherIcons({ wxString: "TSRA BR", cover: "BKN" }), ["storm", "rain", "fog", "cloud"]);
+    assert.ok(metarCard({ wxString: "-SHRA BR", cover: "BKN" }).indexOf("LIGHT RAIN SHOWERS  ·  MIST  ·  MOSTLY CLOUDY") >= 0);
+    assert.ok(metarCard({ wdir: 90, wspd: 6, wgst: 12, visib: "10+" }).indexOf("WIND 11-22 KM/H FROM E  ·  VIS 16+ KM") >= 0);
+    assert.ok(metarCard({ wdir: "VRB", wspd: 3 }).indexOf("VARIABLE WIND 6 KM/H") >= 0);
+    assert.ok(metarCard({ wspd: 0 }).indexOf("CALM") >= 0);
+    assert.strictEqual(wxWords("-SHRA BR"), "LIGHT RAIN SHOWERS  ·  MIST");
     assert.strictEqual(wxWords("FZFG"), "FREEZING FOG");
     assert.strictEqual(wxWords("+TSRAGR"), "HEAVY RAIN HAIL THUNDERSTORM");
     assert.strictEqual(wxWords("XXYY"), "XXYY", "unknown: as sent");
@@ -1718,6 +1807,30 @@
     assert.strictEqual(nextOnScreen({ x: 500, y: 300 }, "down", pts), pts[3]);
     assert.strictEqual(nextOnScreen({ x: 500, y: 300 }, "left", pts), null, "nothing within 60deg of left");
     assert.strictEqual(nextNear({ x: 590, y: 310 }, pts), pts[1]);
+    (function () {
+      var near = function (lat) { return lat > 51 ? "EGLL" : lat > 50.5 ? "EGKK" : "LFPG"; };
+      var r = { from: { lat: 51.47, lon: -0.45 }, to: { lat: 49.0, lon: 2.55 } };
+      assert.strictEqual(radioFor({ lat: 51.0, lon: -0.2 }, r, near), "EGLL", "climbing out: origin, not the nearer field");
+      assert.strictEqual(radioFor({ lat: 50.0, lon: 1.2 }, r, near), "LFPG", "far from both ends: nearest");
+      assert.strictEqual(radioFor({ lat: 50.8, lon: -0.2 }, null, near), "EGKK");
+    })();
+    (function () {
+      var flight = { label: "AS2278", ready: true, seen: 100000, fix: { lat: 40, lon: -100, cs: "QXE2278", alt: 11425, vr: -1920, gs: 306, track: 211, type: "E195", reg: "N672QX", squawk: "7700" },
+        route: { origin: "PAE", dest: "LAX", from: { lat: 48, lon: -122, city: "Everett" }, to: { lat: 34, lon: -118, city: "Los Angeles" }, airline: "Horizon Air" },
+        times: { dep: { time: "12:00" }, arr: { time: "14:00" } }, emLog: ["12:30  MEDICAL EMERGENCY"], divert: { to: { city: "San Jose" } } };
+      var FA = { vip: function () { return { name: "VIP", who: "TEST" }; }, describe: function () { return "US MILITARY"; }, typeName: function (t) { return t; } };
+      var html = trackCard(flight, 100001, FA, { state: "LIVE", name: "SAN JOSE TOWER" }, "SQUAWK 7700  ·  GENERAL EMERGENCY");
+      ["AS2278", "GENERAL EMERGENCY", "VIP", "US MILITARY", "Horizon Air", "N672QX", "11,425 FT", "1,920 FPM", "306 KT", "12:30", "track-live", "SAN JOSE TOWER", "DIVERTING TO SAN JOSE?", "PAE", "LAX", "DEP 12:00", "ARR 14:00", "NM"].forEach(function (text) { assert.ok(html.indexOf(text) >= 0, text); });
+      assert.ok(html.indexOf("DIVERTING") < html.indexOf('class="track-route"'));
+      assert.ok(html.indexOf('<i style="width:') < 0, "no route progress during diversion");
+      assert.ok(trackCard(flight, 160001, FA, null, null).indexOf("NO SIGNAL") >= 0);
+      assert.ok(trackCard({ label: "ABC", fix: null }, 0, FA, null, null).indexOf("SEARCHING") >= 0);
+      assert.ok(cardText('<img src="x"> &').indexOf('<img') < 0);
+      assert.ok(cardRoute(null, { dep: { time: "12:00", at: "PAE" } }, flight.fix, null).indexOf("DEP 12:00") >= 0, "partial schedule without a route");
+      flight.fix.ground = true;
+      html = trackCard(flight, 100001, FA, { state: "OFF", name: "TEST" }, null);
+      assert.ok(html.indexOf("ON GROUND") >= 0 && html.indexOf("track-live") < 0);
+    })();
     console.log("map.js self-check passed");
   }
 })();

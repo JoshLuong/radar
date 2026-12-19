@@ -90,13 +90,18 @@ html:not(.mobile) #mode-title .ap { margin-left: 36px; }
 #wx-legend i:last-child { margin-right: 0; }
 #wx-legend > * { transition: opacity 1.5s ease; }   /* on the children: the parent's transition is the brightness wash's */
 #wx-legend.gone > * { opacity: 0; }
-/* METAR: top left like the tracker's panel (hidden while tracking); WEATHER > INFO. */
-/* API errors (js/errors.js): above the top-left panels, the clock's colour. */
+/* API errors sit above the weather card. */
 #api-error { display: none; position: fixed; left: 56px; top: 8px; z-index: 6; color: var(--dim); font-size: 20px; font-weight: 700; letter-spacing: 3px; white-space: nowrap; filter: brightness(var(--k)); }
 #wx-metar {
   display: none; position: fixed; left: 56px; top: 34px; z-index: 2;
-  color: var(--dim); font-size: 22px; font-weight: 700; letter-spacing: 3px; line-height: 1.6; white-space: nowrap;   /* size as #track-panel, colour as #clock */
+  width: 760px; max-width: calc(var(--screen-w, 1920px) - 112px); color: var(--dim);
+  font-weight: 700; letter-spacing: 2px; line-height: 1.3;
 }
+.wx-heading { display: flex; align-items: center; gap: 16px; color: var(--fg); }
+.wx-heading strong { font-size: 52px; }
+.wx-icon { display: inline-block; flex: 0 0 42px; width: 42px; height: 42px; color: var(--fg); }
+.wx-icon svg { display: block; width: 100%; height: 100%; }
+.wx-details { font-size: 18px; overflow-wrap: anywhere; }
 
 /* Map menu (OK on the map): icon + ON/OFF per option, bottom right; hides after 7s idle. */
 #map-menu {
@@ -122,13 +127,40 @@ html:not(.mobile) #mode-title .ap { margin-left: 36px; }
 @keyframes menu-r { from { transform: translateX(70px); opacity: 0.6; } to { transform: none; opacity: 1; } }
 @keyframes menu-l { from { transform: translateX(-70px); opacity: 0.6; } to { transform: none; opacity: 1; } }
 
-/* Flight tracker: plane data top left, in the column headers' colour (as TIME). */
+/* Tracked flight card, above the map menu and zoom selector. */
 #track-panel {
-  display: none; position: fixed; left: 56px; top: 34px; z-index: 2;
-  color: var(--dim); font-size: 22px; font-weight: 700; letter-spacing: 3px; line-height: 1.6;
+  display: none; position: fixed; left: 50%; bottom: 54px; transform: translateX(-50%); z-index: 2;
+  width: calc(var(--screen-w, 1920px) - 112px); max-width: 1200px; background: #000; border: 2px solid var(--fg);
+  color: var(--dim); font-size: 17px; font-weight: 700; letter-spacing: 2px; line-height: 1.3; text-transform: uppercase;
 }
-#track-panel .big { font-size: 34px; letter-spacing: 5px; margin-bottom: 4px; }
-#track-panel .big small { font-size: 20px; letter-spacing: 3px; margin-left: 14px; }
+html:not(.mobile).map-menu-open #track-panel { bottom: 180px; }
+.track-main { display: flex; align-items: stretch; }
+.track-badge { flex: 0 1 220px; padding: 14px 16px; background: var(--fg); color: #000; overflow-wrap: anywhere; }
+.track-badge div + div { margin-top: 4px; font-size: 14px; }
+.track-flight { flex: 1 1 260px; min-width: 0; padding: 12px 16px; }
+.track-flight > strong, .track-state strong { display: block; color: var(--fg); font-size: 32px; letter-spacing: 4px; }
+.track-flight > span { display: block; overflow-wrap: anywhere; }
+.track-radio { margin-top: 8px; }
+.track-live { display: inline-block; width: 11px; height: 11px; margin-right: 8px; border-radius: 50%; background: var(--fg); animation: track-pulse 1.5s ease-in-out infinite; }
+@keyframes track-pulse { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .track-live { animation: none; } }
+.track-metrics { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 12px 16px; }
+.track-metric strong, .track-metric span { display: block; }
+.track-metric strong { color: var(--fg); font-size: 21px; white-space: nowrap; }
+.track-metric span { font-size: 13px; }
+.track-detail, .track-divert { padding: 4px 16px; border-top: 1px solid var(--dim); overflow-wrap: anywhere; }
+.track-divert { color: var(--fg); }
+.track-route { display: flex; align-items: center; gap: 16px; padding: 8px 16px; border-top: 1px solid var(--dim); }
+.track-end { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+.track-end:last-child { text-align: right; }
+.track-end strong { color: var(--fg); font-size: 23px; }
+.track-end span { font-size: 14px; }
+.track-journey { flex: 1; min-width: 30px; text-align: right; font-size: 13px; }
+.track-line { height: 3px; margin-top: 8px; background: var(--dim); }
+.track-line i { display: block; position: relative; height: 100%; background: var(--fg); }
+.track-line i::after { content: ""; position: absolute; right: -5px; top: -4px; width: 11px; height: 11px; border-radius: 50%; background: var(--fg); }
+.track-state { padding: 14px 16px; }
+.track-state span { display: block; }
 
 /* Tracker keyboard: centred, keys drawn like the board's flap tiles. */
 #track-kbd {

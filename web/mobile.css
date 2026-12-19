@@ -18,7 +18,11 @@ html.mobile.map-on .stage { overflow-x: hidden; }   /* the map fills the window 
 html.mobile #touch-bar, html.mobile #map-menu, html.mobile #zoom-pick, html.mobile #track-kbd { display: none !important; }
 html.mobile #clock, html.mobile #clock-local { display: none !important; }
 html.mobile #api-error { top: calc(96px + var(--sat)); left: 20px; font-size: 16px; letter-spacing: 2px; }
-html.mobile #wx-metar { left: 20px; top: calc(112px + var(--sat)); font-size: 16px; letter-spacing: 2px; }
+html.mobile #wx-metar { left: 14px; right: 88px; top: calc(100px + var(--sat)); width: auto; max-width: 760px; letter-spacing: 1px; }
+html.mobile .wx-heading { gap: 10px; }
+html.mobile .wx-heading strong { font-size: 34px; }
+html.mobile .wx-icon { flex-basis: 30px; width: 30px; height: 30px; }
+html.mobile .wx-details { font-size: 14px; }
 html.mobile #atc-badge { right: 20px; bottom: calc(176px + var(--sab) + var(--card-h, 0px)); }
 
 /* Controls (all built by js/mobile.js). */
@@ -66,7 +70,7 @@ html.mobile.m-sheet #m-sug { display: none; }
 #m-zoom { right: 14px; top: calc(100px + var(--sat)); flex-direction: column; gap: 10px; }
 #m-zoom button { width: 60px; height: 60px; border-radius: 14px; }
 #m-fab { right: 14px; bottom: calc(100px + var(--sab) + var(--card-h, 0px)); width: 64px; height: 64px; border-radius: 50%; }
-#m-quick { display: none; right: 14px; bottom: calc(176px + var(--sab) + var(--card-h, 0px)); flex-direction: column; align-items: flex-end; gap: 10px; }
+#m-quick { display: none; right: 14px; bottom: calc(176px + var(--sab) + var(--card-h, 0px)); flex-direction: column; align-items: flex-end; gap: 10px; max-height: calc(var(--screen-h, 1080px) - var(--card-h, 0px) - 190px - var(--sat)); overflow-y: auto; }
 #m-quick button { display: flex; align-items: center; gap: 14px; height: 60px; padding: 0 18px 0 24px; border-radius: 30px; font-size: 17px; letter-spacing: 2px; white-space: nowrap; }
 #m-quick button.off { opacity: 0.4; }
 
@@ -79,12 +83,27 @@ html.mobile #mode-title .ap::before { content: "\A"; white-space: pre; }   /* th
 html.mobile #mode-title .lt { display: inline; margin-left: 22px; }
 html.mobile #mode-title .pgbar { display: none; }   /* the TV's page bar; the phone has its page arrows */
 
-/* Tracked flight: the info panel is a card above the tabs, with a close button. */
-html.mobile #track-panel { left: 14px; right: 14px; top: auto; bottom: calc(96px + var(--sab)); width: auto; padding: 16px 130px 16px 20px; background: #000;
-  border: 2px solid var(--dim); border-radius: 14px; font-size: 18px; letter-spacing: 2px; line-height: 1.5; }
-#track-panel #m-trkclose, #track-panel #m-share { position: absolute; top: 12px; width: 50px; height: 50px; border-radius: 50%; }   /* in the card's top right */
-#track-panel #m-trkclose { right: 12px; }
-#track-panel #m-share { right: 72px; }
+/* The card stays above the tabs; the quick menu sits above its measured height. */
+html.mobile #track-panel { left: 14px; right: 14px; bottom: calc(90px + var(--sab)); width: auto; max-width: none; max-height: calc(var(--screen-h, 1080px) - 220px); overflow-y: auto; transform: none; font-size: 15px; letter-spacing: 1px; }
+html.mobile .track-main { flex-wrap: wrap; }
+html.mobile .track-badge { flex: 1 1 100%; min-height: 62px; padding: 9px 120px 9px 14px; }
+html.mobile .track-badge div { display: inline; font-size: 14px; }
+html.mobile .track-badge div + div::before { content: " · "; }
+html.mobile .track-flight { flex: 1 1 100%; padding: 6px 14px; }
+html.mobile .track-main > .track-flight:first-child { min-height: 62px; padding-right: 120px; }
+html.mobile .track-flight > strong, html.mobile .track-state strong { font-size: 28px; }
+html.mobile .track-radio { margin-top: 3px; }
+html.mobile .track-metrics { width: 100%; flex-wrap: nowrap; gap: 12px; padding: 4px 14px 7px; }
+html.mobile .track-metric { flex: 1; min-width: 0; }
+html.mobile .track-metric strong { font-size: 17px; }
+html.mobile .track-metric span, html.mobile .track-end span, html.mobile .track-journey { font-size: 12px; }
+html.mobile .track-detail, html.mobile .track-divert { padding: 4px 14px; }
+html.mobile .track-route { gap: 10px; padding: 6px 14px; }
+html.mobile .track-end strong { font-size: 20px; }
+html.mobile .track-state { padding: 64px 14px 14px; }
+#track-panel #m-trkclose, #track-panel #m-share { position: absolute; top: 8px; width: 46px; height: 46px; border-radius: 50%; }
+#track-panel #m-trkclose { right: 8px; }
+#track-panel #m-share { right: 62px; }
 #m-trkclose, #m-share { display: none; }
 
 /* Settings: a full-screen page. */
@@ -114,3 +133,6 @@ html.mobile #splash .name { font-size: 56px; letter-spacing: 14px; padding-left:
 
 /* Map gestures (js/mobile.js) need the touches: no browser scroll or zoom, except in the sheets. */
 html.mobile.map-on:not(.m-sheet) *:not(input) { touch-action: none; }
+
+html.mobile.map-on:not(.m-sheet) #track-panel, html.mobile.map-on:not(.m-sheet) #track-panel *,
+html.mobile.map-on:not(.m-sheet) #m-quick, html.mobile.map-on:not(.m-sheet) #m-quick * { touch-action: pan-y; }
