@@ -13,6 +13,7 @@ A split-flap departures/arrivals board with a live flight map, built for a Samsu
 - **Tracker:** follow one flight (route, diversions, emergency squawks, past path).
 - **Alerts:** emergency squawks, military/VIP/rare types, overhead spotter.
 - **RETRO view** (SETTINGS > VIEW): a radar look for the map. Lines and planes glow with crackling static; a beam sweeps clockwise every 17 s, and planes and ships move only as it passes; planes are arrows, ships one outline, no trails; faint range rings.
+- **VOLUME** (SETTINGS > VOLUME): radio, map crackle, alerts and flips each 0-10 (5 = as tuned), and DEFAULT. RADIO is web only: the TV's stream player follows only the TV's volume.
 - **Radio:** LiveATC tower audio that follows the airport or tracked plane.
 - **OLED care:** slow screen drift, periodic blackout, dimmed static text, auto brightness from the sky.
 

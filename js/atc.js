@@ -35,6 +35,7 @@
     recheckTimer = setTimeout(function () { mi = 0; played = false; unavailable = false; if (on && !document.hidden) start(); }, RECHECK_MS);
   }
   function failed() { if (played) { stop(true); retry(); } else nextMount(); }
+  function radioVolume() { return Math.min(1, VOLUME * (window.FlapSound ? window.FlapSound.gain("radio") : 1)); }   // SETTINGS > VOLUME
   function start() {
     if (unavailable) return;
     var STREAM = FEEDS + mounts[mi];
@@ -58,7 +59,7 @@
       audio.addEventListener("ended", retry);
       audio.addEventListener("playing", function () { played = true; });
     }
-    audio.volume = VOLUME;
+    audio.volume = radioVolume();
     audio.src = STREAM + "?nocache=" + Date.now();   // fresh connection: a live stream can't resume
     var p = audio.play();
     if (p && p.catch) p.catch(function (e) {
@@ -143,7 +144,9 @@
   }
 
   if (typeof window !== "undefined") window.FlightATC = { current: current, toggle: toggle, isOn: function () { return on; }, icon: icon, setAirport: setAirport, nearest: nearest,
-                       available: function () { return !unavailable; } };
+                       available: function () { return !unavailable; },
+                       volume: function () { if (audio) audio.volume = radioVolume(); },
+                       hasVolume: function () { return !av(); } };   // the TV's player follows only the TV's own volume
 
   // Node self-check: `node js/atc.js`
   if (typeof module !== "undefined" && require.main === module) {

@@ -894,9 +894,20 @@
         var hp = homePort(), h = homeNow();
         return (FIXED_LIGHT ? [] : [brightnessRow()]).concat([{ name: "ALERTS", val: allLabel(alertToggles()), more: true, act: function () { pushScreen(alertsScreen()); } },
                 { name: "WEATHER", val: wxLabel(), more: true, act: function () { pushScreen(weatherScreen()); } },
+                { name: "VOLUME", more: true, act: function () { pushScreen(volumeScreen()); } },
                 { name: "VIEW", val: map && map.isRetro() ? "RETRO" : "NORMAL", act: function () { if (map) map.setRetro(!map.isRetro()); renderSettings(); } },
                 { name: "HOME", val: (h && h.label) || "NOT SET", act: askHome },
                 { name: "AIRPORT", val: hp ? hp.iata + "  " + hp.city.toUpperCase() : "", act: askAirport }]);
+      });
+    }
+    var VOL_NAMES = { radio: "RADIO", crackle: "CRACKLE", alerts: "ALERTS", flips: "FLIPS" };
+    function volumeScreen() {   // a slider per sound, and DEFAULT for all
+      var S = window.FlapSound;
+      return screen("VOLUME", function () {
+        if (!S) return [];
+        return S.kinds.filter(function (k) { return k !== "radio" || !window.FlightATC || window.FlightATC.hasVolume(); }).map(function (k) {
+          return { name: VOL_NAMES[k], bar: { n: S.level(k), of: S.max }, adj: function (d) { S.setLevel(k, S.level(k) + d); renderSettings(); } };
+        }).concat([{ name: "DEFAULT", act: function () { S.kinds.forEach(function (k) { S.setLevel(k, null); }); renderSettings(); } }]);
       });
     }
     function allRow(ts) { return { name: "ALL", val: allLabel(ts()), act: function () { setAll(ts()); renderSettings(); } }; }

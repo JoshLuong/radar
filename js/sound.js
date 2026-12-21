@@ -15,6 +15,17 @@
   var RUMBLE = 0.35;                // low frame/drum bed under each rattle           // level of the original bright voicing under the deep one
 
   var ctx = null, out = null;
+  // SETTINGS > VOLUME: a level per sound, 0..VOL_MAX steps; VOL_DEFAULT is each sound as tuned (x1), the top x2.
+  var VOL_MAX = 10, VOL_DEFAULT = 5, VOL_KINDS = ["radio", "crackle", "alerts", "flips"], levels = {};
+  try { levels = JSON.parse(window.localStorage.getItem("volume")) || {}; } catch (e) {}
+  function level(k) { return levels[k] == null ? VOL_DEFAULT : levels[k]; }
+  function gain(k) { return level(k) / VOL_DEFAULT; }
+  function setLevel(k, n) {
+    if (n == null) delete levels[k]; else levels[k] = Math.max(0, Math.min(VOL_MAX, n));
+    try { window.localStorage.setItem("volume", JSON.stringify(levels)); } catch (e) {}
+    if (k === "crackle" && crackleGain && ctx) crackleGain.gain.setTargetAtTime(CRACKLE_LEVEL * gain("crackle"), ctx.currentTime, 0.05);
+    if (k === "radio" && window.FlightATC) window.FlightATC.volume();
+  }
   var markReady, ready = new Promise(function (r) { markReady = r; });   // clips rendered (or gave up)
   var clips = { dense: [], light: [] };
 
@@ -200,7 +211,7 @@
     var dur = Math.min(Math.max((endMs - startMs) / 1000, 0.2) + TAIL, buf.duration);
     var t0 = ctx.currentTime + Math.max(0, startMs) / 1000;
     var src = ctx.createBufferSource(); src.buffer = buf;
-    var g = ctx.createGain(), BASE = 0.35;   // flip rattle level
+    var g = ctx.createGain(), BASE = 0.35 * gain("flips");   // flip rattle level
     g.gain.setValueAtTime(0, t0);
     g.gain.linearRampToValueAtTime(BASE, t0 + 0.03);  // clips start mid-rumble: avoid a pop
     var es = (ends || [endMs]).slice().sort(function (a, b) { return a - b; }), N = es.length, last = t0 + 0.03;
@@ -253,7 +264,7 @@
       crackleSrc = ctx.createBufferSource(); crackleSrc.buffer = crackleBuf; crackleSrc.loop = true;
       crackleGain = ctx.createGain();
       crackleGain.gain.setValueAtTime(0, now);
-      crackleGain.gain.linearRampToValueAtTime(CRACKLE_LEVEL, now + 0.8);
+      crackleGain.gain.linearRampToValueAtTime(CRACKLE_LEVEL * gain("crackle"), now + 0.8);
       crackleSrc.connect(crackleGain); crackleGain.connect(out);
       crackleSrc.start(now, Math.random() * CRACKLE_S);
     } else if (crackleSrc) {
@@ -282,7 +293,7 @@
       for (var k = 0; k < sweep.length; k++) sweep[k] = WHOOP_LO + (WHOOP_HI - WHOOP_LO) * Math.pow(k / (sweep.length - 1), WHOOP_CURVE);
     }
     var t0 = ctx.currentTime + 0.05, lp = ctx.createBiquadFilter(), g = ctx.createGain();
-    lp.type = "lowpass"; lp.frequency.value = 2990; lp.Q.value = 0.5; g.gain.value = ALARM_LEVEL;
+    lp.type = "lowpass"; lp.frequency.value = 2990; lp.Q.value = 0.5; g.gain.value = ALARM_LEVEL * gain("alerts");
     lp.connect(g); g.connect(out);
     WHOOPS.forEach(function (d) {
       var t = t0 + d;
@@ -312,7 +323,7 @@
       CHIME_PARTIALS.forEach(function (p) {
         var o = ctx.createOscillator(), e = ctx.createGain(), ring = CHIME_RING_S / p[0];
         o.type = "sine"; o.frequency.value = n[1] * p[0];
-        e.gain.setValueAtTime(0, t); e.gain.linearRampToValueAtTime(CHIME_LEVEL * p[1], t + 0.02);
+        e.gain.setValueAtTime(0, t); e.gain.linearRampToValueAtTime(CHIME_LEVEL * p[1] * gain("alerts") + 0.0001, t + 0.02);
         e.gain.exponentialRampToValueAtTime(0.0001, t + ring);
         o.connect(e); e.connect(out); o.start(t); o.stop(t + ring + 0.02);
       });
@@ -350,5 +361,6 @@
     if (ctx && ctx.state === "running") clearInterval(resumeTimer);
   }, 1000);
 
-  window.FlapSound = { rattle: rattle, crackle: crackle, ready: ready, alarm: alarm, chime: chime };
+  window.FlapSound = { rattle: rattle, crackle: crackle, ready: ready, alarm: alarm, chime: chime,
+                      level: level, gain: gain, setLevel: setLevel, kinds: VOL_KINDS, max: VOL_MAX };
 })();
