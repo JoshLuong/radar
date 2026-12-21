@@ -759,19 +759,24 @@
       var R = Math.ceil(Math.hypot(Math.max(window.innerWidth, screen.width), Math.max(window.innerHeight, screen.height)) / 2) + 4, wedge = fx.sweep.firstChild;   // reaches the corners
       wedge.style.width = wedge.style.height = R + "px";
       fx.beams = [];
-      for (var bi = 0; bi < BEAM_FRAMES; bi++) {   // each its own grain and bands; flicked between, they crackle
+      for (var bi = 0; bi < BEAM_FRAMES; bi++) {   // each its own grain and bands, jittered out of step (style.css): they crackle
         var b = document.createElement("b"); b.style.backgroundImage = "url(" + fxBeam(R).toDataURL() + ")";
+        b.style.animationDuration = (0.5 + bi * 0.13) + "s"; b.style.animationDelay = -(bi * 0.19) + "s";   // out of step: no visible loop
         wedge.appendChild(b); fx.beams.push(b);
       }
-      fx.beamAt = 0; canvas.parentNode.insertBefore(fx.sweep, canvas);   // under the drawing: what it passes stays readable
+      var swell = document.createElement("u"); swell.style.backgroundImage = "url(" + fxBeam(R, true).toDataURL() + ")";
+      wedge.appendChild(swell);
+      canvas.parentNode.insertBefore(fx.sweep, canvas);   // under the drawing: what it passes stays readable
     }
     function fxBuild() {   // the halos, from the finished map
       var g = fx.glow.getContext("2d");
       g.clearRect(0, 0, FX_W, FX_H);
-      g.filter = "blur(16px) brightness(4)"; g.drawImage(canvas, 0, 0, FX_W, FX_H);
-      g.globalCompositeOperation = "lighter"; g.drawImage(canvas, 0, 0, FX_W, FX_H);
-      g.filter = "blur(5px) brightness(1.4)"; g.drawImage(canvas, 0, 0, FX_W, FX_H);   // dimmer than the text it sits under
-      g.globalCompositeOperation = "source-over"; g.filter = "none";
+      g.filter = "blur(16px)"; g.drawImage(canvas, 0, 0, FX_W, FX_H);
+      g.filter = "none"; g.globalCompositeOperation = "lighter";
+      g.drawImage(fx.glow, 0, 0); g.drawImage(fx.glow, 0, 0); g.drawImage(fx.glow, 0, 0);   // x8: a thin line's halo is faint
+      g.globalAlpha = 0.5; g.filter = "blur(5px)"; g.drawImage(canvas, 0, 0, FX_W, FX_H); g.filter = "none"; g.globalAlpha = 1;   // dimmer than the text it sits under
+      g.globalCompositeOperation = "source-in"; g.fillStyle = DOT; g.fillRect(0, 0, FX_W, FX_H);   // the yellow itself: TVs grey a brightened colour
+      g.globalCompositeOperation = "source-over";
     }
     function fxFrame() {
       if (document.hidden) return;
@@ -781,8 +786,8 @@
       var m = fx.mix.getContext("2d");
       m.clearRect(0, 0, FX_PATCH[0], FX_PATCH[1]); m.globalAlpha = 1 - t; m.drawImage(fx.a, 0, 0); m.globalAlpha = t; m.drawImage(fx.b, 0, 0); m.globalAlpha = 1;
       g.clearRect(0, 0, W, H);
-      g.drawImage(fx.glow, 0, 0, W, H);
-      g.globalAlpha = 0.3; g.drawImage(fx.glow, 8 + Math.random() * 6, Math.random() * 2 - 1, W, H); g.globalAlpha = 1;   // the ghost
+      g.globalAlpha = 0.65; g.drawImage(fx.glow, 0, 0, W, H);
+      g.globalAlpha = 0.2; g.drawImage(fx.glow, 8 + Math.random() * 6, Math.random() * 2 - 1, W, H); g.globalAlpha = 1;   // the ghost
       g.globalCompositeOperation = "destination-in";
       var ox = Math.floor(Math.random() * FX_GRAIN), oy = Math.floor(Math.random() * FX_GRAIN);
       g.translate(-ox, -oy); g.fillStyle = fx.grain; g.fillRect(ox, oy, W, H); g.setTransform(1, 0, 0, 1, 0, 0);
@@ -801,16 +806,17 @@
     // The sweep's beam, painted once (r x r, the centre at its bottom-right, the edge pointing up): brightest just
     // behind the edge and toward the rim, fading toward the centre and over BEAM_DEG behind, all grainy.
     // Each frame its own interference too: a few rings a little stronger or weaker, placed at random.
-    var BEAM_DEG = 50, BEAM_FRAMES = 3, BEAM_FLICK_MS = 70;
-    function fxBeam(r) {
+    var BEAM_DEG = 50, BEAM_FRAMES = 3;
+    function fxBeam(r, swell) {   // swell: only a soft ring of it, no rings (the glow that slides along the arm)
       var c = fxCanvas(r, r), g = c.getContext("2d"), im = g.createImageData(r, r), d = im.data, rnd = Math.random;
       var rings = [0, 1, 2, 3].map(function () { return [0.15 + rnd() * 1.2, 0.02 + rnd() * 0.06, (rnd() - 0.4) * 0.7]; });
       for (var y = 0; y < r; y++) for (var x = 0; x < r; x++) {
         var dx = r - x, dy = r - y, q = Math.hypot(dx, dy) / r, th = Math.atan2(dx, dy) * 180 / Math.PI / BEAM_DEG;
         if (th >= 1 || q > 1.42) continue;
         var ang = Math.pow(1 - th, 2.4), rad = Math.min(1, Math.max(0, (q - 0.03) / 0.45)), v = rnd(), grn = v < 0.06 ? 0 : v > 0.97 ? 1.6 : 0.5 + 0.5 * Math.pow(v, 0.5);
-        var band = 1;
-        for (var k = 0; k < 4; k++) { var e = (q - rings[k][0]) / rings[k][1]; band += rings[k][2] * Math.exp(-e * e); }
+        var band = 1, e;
+        if (swell) { e = (q - 0.55) / 0.2; band = 1.4 * Math.exp(-e * e); }
+        else for (var k = 0; k < 4; k++) { e = (q - rings[k][0]) / rings[k][1]; band += rings[k][2] * Math.exp(-e * e); }
         var i = (y * r + x) * 4;
         d[i] = 132; d[i + 1] = 105; d[i + 2] = 0;   // --fg
         d[i + 3] = Math.min(255, 255 * 0.7 * ang * Math.pow(rad, 0.7) * grn * Math.max(0, band));
@@ -829,14 +835,8 @@
         line.style.animation = "none"; void line.offsetWidth;
         line.style.animation = "sweep " + SWEEP_MS + "ms linear " + -(Date.now() % SWEEP_MS) + "ms infinite";
         fxDirty = true; fxFrame(); fxTimer = setInterval(fxFrame, FX_MS);
-        fx.flick = setInterval(function () {   // only opacity changes: no repaint
-          if (document.hidden) return;
-          fx.beams[fx.beamAt].style.opacity = 0;
-          fx.beamAt = (fx.beamAt + 1 + Math.floor(Math.random() * (BEAM_FRAMES - 1))) % BEAM_FRAMES;
-          fx.beams[fx.beamAt].style.opacity = (0.75 + Math.random() * 0.25).toFixed(2);
-        }, BEAM_FLICK_MS);
       }
-      else if (!active && fxTimer) { clearInterval(fxTimer); clearInterval(fx.flick); fxTimer = null; }
+      else if (!active && fxTimer) { clearInterval(fxTimer); fxTimer = null; }
     }
     function baseKey() { return [ZOOM, CENTER.lat.toFixed(3), CENTER.lon.toFixed(3)].join("|"); }
     function rebase() {
