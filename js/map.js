@@ -756,7 +756,7 @@
       fx.grain = fx.ctx.createPattern(grain, "repeat");
       fx.sweep = document.createElement("div"); fx.sweep.id = "sweep"; fx.sweep.style.display = "none";
       fx.sweep.innerHTML = "<i></i>";
-      var R = Math.ceil(Math.hypot(Math.max(window.innerWidth, screen.width), Math.max(window.innerHeight, screen.height)) / 2) + 4, wedge = fx.sweep.firstChild;   // reaches the corners
+      var R = Math.ceil(Math.hypot(W, H) / 2) + 4, wedge = fx.sweep.firstChild;   // reaches the corners
       wedge.style.width = wedge.style.height = R + "px";
       fx.beams = [];
       for (var bi = 0; bi < BEAM_FRAMES; bi++) {   // each its own grain and bands, jittered out of step (style.css): they crackle

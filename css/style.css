@@ -223,7 +223,8 @@ html:not(.mobile).map-menu-open #track-panel { transform: translate(-50%, -126px
 @keyframes alert-in { from { transform: translateY(100%); opacity: 0; } }
 /* RETRO view's radar sweep (map.js SWEEP_MS sets the turn, fxBeam paints and sizes the beam): its corner on the
    screen centre, a crisp leading edge. One small image the GPU turns without repainting. */
-#sweep { position: fixed; inset: 0; z-index: 0; pointer-events: none; overflow: hidden; }
+#sweep { position: fixed; left: -16px; top: -8px; width: calc(var(--screen-w, 1920px) + 32px); height: calc(var(--screen-h, 1080px) + 16px);   /* the map canvas's box (.map): the same centre as map.js's sweep */
+  z-index: 0; pointer-events: none; overflow: hidden; }
 #sweep i { position: absolute; right: 50%; bottom: 50%; transform-origin: 100% 100%;
   border-right: 2px solid var(--fg); animation: sweep 17s linear infinite; will-change: transform; backface-visibility: hidden; }
 #sweep b { position: absolute; inset: 0; background-size: 100% 100%; opacity: 0.45; will-change: transform;
