@@ -894,6 +894,7 @@
         var hp = homePort(), h = homeNow();
         return (FIXED_LIGHT ? [] : [brightnessRow()]).concat([{ name: "ALERTS", val: allLabel(alertToggles()), more: true, act: function () { pushScreen(alertsScreen()); } },
                 { name: "WEATHER", val: wxLabel(), more: true, act: function () { pushScreen(weatherScreen()); } },
+                { name: "VIEW", val: map && map.isRetro() ? "RETRO" : "NORMAL", act: function () { if (map) map.setRetro(!map.isRetro()); renderSettings(); } },
                 { name: "HOME", val: (h && h.label) || "NOT SET", act: askHome },
                 { name: "AIRPORT", val: hp ? hp.iata + "  " + hp.city.toUpperCase() : "", act: askAirport }]);
       });
@@ -1142,6 +1143,11 @@
     }
     function flushTap() { if (tap) { clearTimeout(tap.t); var c = tap.code; tap = null; turnPage(c === 37 ? -1 : 1); } }
     document.addEventListener("keydown", function (e) {
+      var back = e.keyCode === 10009 || e.keyCode === 27;
+      // A held Back must not close the menu and then stop the tracked flight.
+      if (back && e.repeat && mapOn && map && map.tracking()) { e.preventDefault(); return; }
+      // While tracking, Back belongs to the open menu even if an alert is visible.
+      if (back && menuOpen && mapOn && map && map.tracking() && !kbd && !settings && menuKey(e.keyCode)) { e.preventDefault(); return; }
       // typing or in SETTINGS: keys stay there, alert or not
       if ((kbd || settings ? false : alertKey(e.keyCode)) || menuKey(e.keyCode)) { if (e.keyCode === 10009) e.preventDefault(); return; }
       if (e.keyCode === 38 || e.keyCode === 40) { setMap(!mapOn); restartCycle(); return; }

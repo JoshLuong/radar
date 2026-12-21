@@ -125,6 +125,11 @@
     if (quickOn) renderQuick();
   }
   fab.addEventListener("click", function () { setQuick(!quickOn); });
+  // The phone's quick menu is separate from the TV menu: consume Back here first.
+  window.addEventListener("keydown", function (e) {
+    if (!quickOn || (e.keyCode !== 10009 && e.keyCode !== 27)) return;
+    setQuick(false); e.preventDefault(); e.stopPropagation();
+  }, true);
 
   // Stop tracking, settings back, and the native keyboard sheet (TRACK/HOME/AIRPORT text).
   document.addEventListener("click", function (e) { if (e.target.closest && e.target.closest("#track-panel") && !e.target.closest("button") && ui()) ui().recenter(); });   // the card: back to following the flight

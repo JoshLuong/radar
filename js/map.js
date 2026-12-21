@@ -638,6 +638,26 @@
     return out;
   }
 
+  // Grain alpha into RGBA d (n x n): fine 1px speck, with clumps (2-3px) and gaps scattered unevenly.
+  function fxSpeckle(d, n, rnd) {
+    var a = new Float32Array(n * n), i, x, y, k;
+    for (i = 0; i < a.length; i++) a[i] = 0.1 + 0.9 * Math.pow(rnd(), 1.4);
+    function spot(v, maxR) {
+      var cx = Math.floor(rnd() * n), cy = Math.floor(rnd() * n), r = 1 + Math.floor(rnd() * maxR);
+      for (y = 0; y < r; y++) for (x = 0; x < r; x++) if (rnd() < 0.8) { k = ((cy + y) % n) * n + (cx + x) % n; a[k] = v < 0 ? 0 : Math.max(a[k], v); }
+    }
+    for (i = 0; i < n * n / 40; i++) spot(0.7 + 0.3 * rnd(), 3);
+    for (i = 0; i < n * n / 60; i++) spot(-1, 2);
+    for (i = 0; i < a.length; i++) { d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = 255; d[i * 4 + 3] = Math.round(255 * a[i]); }
+  }
+  // RETRO's sweep: clockwise from north once each SWEEP_MS (from the epoch, so the CSS line and this agree).
+  // Its last pass over the point (x, y) seen from (cx, cy): {n: which turn, at: ms}. A point that moves keeps
+  // its n until the line comes round again, though at drifts with its bearing.
+  var SWEEP_MS = 17000;
+  function sweptAt(x, y, cx, cy, now) {
+    var b = ((Math.atan2(x - cx, cy - y) * 180 / Math.PI) + 360) % 360 / 360, n = Math.floor(now / SWEEP_MS - b);
+    return { n: n, at: (n + b) * SWEEP_MS };
+  }
   // ---- Browser-only below -------------------------------------------------
   // Outlines for the current view, drawn once into an offscreen canvas:
   // YVR's detailed local data (js/geo.js) when it's in view at local zoom,
@@ -713,6 +733,111 @@
     canvas.parentNode.insertBefore(spin, canvas.nextSibling);
     var spinners = [], spinTimer = null;
     var bases = {};
+    // SETTINGS > VIEW > RETRO: the drawing glows like a weak radar picture. Under the crisp map, at half size: a wide
+    // and a tight halo and a faint sideways ghost, cut by moving grain and by slow patches of stronger and weaker
+    // signal. Weather moves to its own canvas under it, so only lines, planes and labels glow.
+    var FX_MS = 200, FX_DRAW_MS = 250, RETRO_RINGS = [0.2, 0.42, 0.7], FX_DRIFT_MS = 4000, FX_GRAIN = 256, FX_PATCH = [16, 9], FX_W = Math.round(W / 2), FX_H = Math.round(H / 2);
+    var fxOn = false, fx = null, fxDirty = false, fxAt = 0, fxTimer = null, wxCtx = null;
+    try { fxOn = window.localStorage.getItem("mapView") === "retro" && "filter" in ctx; } catch (e) {}
+    function fxCanvas(w, h) { var c = document.createElement("canvas"); c.width = w; c.height = h; return c; }
+    function fxUnder(c) { c.className = canvas.className; c.style.zIndex = "0"; c.style.display = "none"; canvas.parentNode.insertBefore(c, canvas); return c; }
+    function fxPatch() {
+      var c = fxCanvas(FX_PATCH[0], FX_PATCH[1]), g = c.getContext("2d"), im = g.createImageData(c.width, c.height);
+      for (var i = 0; i < im.data.length; i += 4) { im.data[i] = im.data[i + 1] = im.data[i + 2] = 255; im.data[i + 3] = 255 * (0.3 + 0.7 * Math.random()); }
+      g.putImageData(im, 0, 0); return c;
+    }
+    function fxInit() {
+      if (fx) return;
+      wxCtx = fxUnder(fxCanvas(W, H)).getContext("2d");
+      var out = fxUnder(fxCanvas(W, H)), grain = fxCanvas(FX_GRAIN, FX_GRAIN), gg = grain.getContext("2d"), im = gg.createImageData(FX_GRAIN, FX_GRAIN);
+      fxSpeckle(im.data, FX_GRAIN, Math.random);
+      gg.putImageData(im, 0, 0);
+      fx = { out: out, ctx: out.getContext("2d"), glow: fxCanvas(FX_W, FX_H), mix: fxCanvas(FX_PATCH[0], FX_PATCH[1]), a: fxPatch(), b: fxPatch(), from: Date.now() };
+      fx.grain = fx.ctx.createPattern(grain, "repeat");
+      fx.sweep = document.createElement("div"); fx.sweep.id = "sweep"; fx.sweep.style.display = "none";
+      fx.sweep.innerHTML = "<i></i>";
+      var R = Math.ceil(Math.hypot(Math.max(window.innerWidth, screen.width), Math.max(window.innerHeight, screen.height)) / 2) + 4, wedge = fx.sweep.firstChild;   // reaches the corners
+      wedge.style.width = wedge.style.height = R + "px";
+      fx.beams = [];
+      for (var bi = 0; bi < BEAM_FRAMES; bi++) {   // each its own grain and bands; flicked between, they crackle
+        var b = document.createElement("b"); b.style.backgroundImage = "url(" + fxBeam(R).toDataURL() + ")";
+        wedge.appendChild(b); fx.beams.push(b);
+      }
+      fx.beamAt = 0; canvas.parentNode.insertBefore(fx.sweep, canvas);   // under the drawing: what it passes stays readable
+    }
+    function fxBuild() {   // the halos, from the finished map
+      var g = fx.glow.getContext("2d");
+      g.clearRect(0, 0, FX_W, FX_H);
+      g.filter = "blur(16px) brightness(4)"; g.drawImage(canvas, 0, 0, FX_W, FX_H);
+      g.globalCompositeOperation = "lighter"; g.drawImage(canvas, 0, 0, FX_W, FX_H);
+      g.filter = "blur(5px) brightness(1.4)"; g.drawImage(canvas, 0, 0, FX_W, FX_H);   // dimmer than the text it sits under
+      g.globalCompositeOperation = "source-over"; g.filter = "none";
+    }
+    function fxFrame() {
+      if (document.hidden) return;
+      var now = Date.now(), g = fx.ctx, t = (now - fx.from) / FX_DRIFT_MS;
+      if (fxDirty && now - fxAt >= FX_MS) { fxDirty = false; fxAt = now; fxBuild(); }
+      if (t >= 1) { fx.a = fx.b; fx.b = fxPatch(); fx.from = now; t = 0; }
+      var m = fx.mix.getContext("2d");
+      m.clearRect(0, 0, FX_PATCH[0], FX_PATCH[1]); m.globalAlpha = 1 - t; m.drawImage(fx.a, 0, 0); m.globalAlpha = t; m.drawImage(fx.b, 0, 0); m.globalAlpha = 1;
+      g.clearRect(0, 0, W, H);
+      g.drawImage(fx.glow, 0, 0, W, H);
+      g.globalAlpha = 0.3; g.drawImage(fx.glow, 8 + Math.random() * 6, Math.random() * 2 - 1, W, H); g.globalAlpha = 1;   // the ghost
+      g.globalCompositeOperation = "destination-in";
+      var ox = Math.floor(Math.random() * FX_GRAIN), oy = Math.floor(Math.random() * FX_GRAIN);
+      g.translate(-ox, -oy); g.fillStyle = fx.grain; g.fillRect(ox, oy, W, H); g.setTransform(1, 0, 0, 1, 0, 0);
+      g.imageSmoothingEnabled = true; g.drawImage(fx.mix, 0, 0, W, H);
+      g.globalCompositeOperation = "source-over";
+    }
+    // RETRO: where the sweep last showed each plane/ship ({key: {at, ll}}), kept only for those still drawn.
+    var paints = {}, paintsNext = {};
+    function painted(key, a, now) {
+      if (!fxOn) return deadReckon(a, now);
+      var ll = deadReckon(a, now), xy = project(ll[0], ll[1]), at = sweptAt(xy[0], xy[1], W / 2, H / 2, now), p = paints[key];
+      if (!p || p.n !== at.n) p = { n: at.n, ll: deadReckon(a, at.at) };
+      paintsNext[key] = p;
+      return p.ll;
+    }
+    // The sweep's beam, painted once (r x r, the centre at its bottom-right, the edge pointing up): brightest just
+    // behind the edge and toward the rim, fading toward the centre and over BEAM_DEG behind, all grainy.
+    // Each frame its own interference too: a few rings a little stronger or weaker, placed at random.
+    var BEAM_DEG = 50, BEAM_FRAMES = 3, BEAM_FLICK_MS = 70;
+    function fxBeam(r) {
+      var c = fxCanvas(r, r), g = c.getContext("2d"), im = g.createImageData(r, r), d = im.data, rnd = Math.random;
+      var rings = [0, 1, 2, 3].map(function () { return [0.15 + rnd() * 1.2, 0.02 + rnd() * 0.06, (rnd() - 0.4) * 0.7]; });
+      for (var y = 0; y < r; y++) for (var x = 0; x < r; x++) {
+        var dx = r - x, dy = r - y, q = Math.hypot(dx, dy) / r, th = Math.atan2(dx, dy) * 180 / Math.PI / BEAM_DEG;
+        if (th >= 1 || q > 1.42) continue;
+        var ang = Math.pow(1 - th, 2.4), rad = Math.min(1, Math.max(0, (q - 0.03) / 0.45)), v = rnd(), grn = v < 0.06 ? 0 : v > 0.97 ? 1.6 : 0.5 + 0.5 * Math.pow(v, 0.5);
+        var band = 1;
+        for (var k = 0; k < 4; k++) { var e = (q - rings[k][0]) / rings[k][1]; band += rings[k][2] * Math.exp(-e * e); }
+        var i = (y * r + x) * 4;
+        d[i] = 132; d[i + 1] = 105; d[i + 2] = 0;   // --fg
+        d[i + 3] = Math.min(255, 255 * 0.7 * ang * Math.pow(rad, 0.7) * grn * Math.max(0, band));
+      }
+      g.putImageData(im, 0, 0);
+      return c;
+    }
+    function fxSync() {
+      var active = fxOn && shown;
+      if (active) fxInit();
+      if (fx) {
+        fx.out.style.display = wxCtx.canvas.style.display = fx.sweep.style.display = active ? "block" : "none";
+      }
+      if (active && !fxTimer) {   // the line's turn set once, from the epoch as sweptAt: setting it again would jump it
+        var line = fx.sweep.firstChild;
+        line.style.animation = "none"; void line.offsetWidth;
+        line.style.animation = "sweep " + SWEEP_MS + "ms linear " + -(Date.now() % SWEEP_MS) + "ms infinite";
+        fxDirty = true; fxFrame(); fxTimer = setInterval(fxFrame, FX_MS);
+        fx.flick = setInterval(function () {   // only opacity changes: no repaint
+          if (document.hidden) return;
+          fx.beams[fx.beamAt].style.opacity = 0;
+          fx.beamAt = (fx.beamAt + 1 + Math.floor(Math.random() * (BEAM_FRAMES - 1))) % BEAM_FRAMES;
+          fx.beams[fx.beamAt].style.opacity = (0.75 + Math.random() * 0.25).toFixed(2);
+        }, BEAM_FLICK_MS);
+      }
+      else if (!active && fxTimer) { clearInterval(fxTimer); clearInterval(fx.flick); fxTimer = null; }
+    }
     function baseKey() { return [ZOOM, CENTER.lat.toFixed(3), CENTER.lon.toFixed(3)].join("|"); }
     function rebase() {
       var k = baseKey();
@@ -1047,6 +1172,7 @@
     }
     // Body along track (degrees, 0 = north); a dot when an arrow has no heading.
     function body(x, y, track, kind, k, color) {
+      if (fxOn) kind = { k: "arrow", len: 16 };   // RETRO: every plane the arrow
       var r = kind.len * k / 2;
       ctx.fillStyle = color;
       if (kind.k === "arrow" && track == null) { ctx.beginPath(); ctx.arc(x, y, 3 * k, 0, Math.PI * 2); ctx.fill(); return; }
@@ -1128,6 +1254,7 @@
     }
 
     function syncSpin() {
+      fxDirty = true; fxSync();
       var active = shown && (spinners.length || rwGlow.length);
       if (active && !spinTimer) {
         if (!document.hidden) spinFrame();
@@ -1140,9 +1267,13 @@
 
     function draw() {
       var now = Date.now();
+      paintsNext = {};
       ctx.clearRect(0, 0, W, H);
+      var main = ctx;
+      if (fxOn && wxCtx) { wxCtx.clearRect(0, 0, W, H); ctx = wxCtx; }   // MAP STATIC: weather under the glow
       if (layers.clouds && wind && wind.zoom === ZOOM && !slide && ZOOM <= 3) drawClouds();
       if (layers.rain && radar && !slide) { ctx.globalAlpha = RADAR_ALPHA; ctx.drawImage(radar, 0, 0, W, H); ctx.globalAlpha = 1; }
+      ctx = main;
       var lv = liftNow();
       if (lv !== 1) ctx.filter = "brightness(" + lv + ")";
       if (slide) [[slide.oldBase, slide.from], [slide.newBase, slide.to]].forEach(function (b) {   // mid-slide: both views, each at its offset
@@ -1150,6 +1281,11 @@
       });
       else ctx.drawImage(base, 0, 0);                      // outlines over the weather: they stay yellow, not tinted
       ctx.filter = "none";
+      if (fxOn) {   // RETRO: range rings round the sweep's centre
+        ctx.strokeStyle = LINES.coast; ctx.lineWidth = 1.2; ctx.beginPath();
+        RETRO_RINGS.forEach(function (f) { ctx.moveTo(W / 2 + f * SCREEN_H, H / 2); ctx.arc(W / 2, H / 2, f * SCREEN_H, 0, Math.PI * 2); });
+        ctx.stroke();
+      }
       ctx.font = "700 18px 'Helvetica Neue', Arial, sans-serif";
       ctx.textBaseline = "middle";
       spinners = [];
@@ -1165,7 +1301,7 @@
         for (var i = 0; i < traffic.length; i++) {
           var a = traffic[i];
           if (a.yvr !== (pass === 1) || (trk && a.hex === trk.hex) || smallHidden(a)) continue;   // the tracked plane is drawn on its own, on top
-          var ll = deadReckon(a, now), xy = project(ll[0], ll[1]);
+          var ll = painted(a.hex || a.label, a, now), xy = project(ll[0], ll[1]);
           if (xy[0] < -50 || xy[0] > W + 50 || xy[1] < -20 || xy[1] > H + 20) continue;
           var kind = kindOf(a.cat, a.type, a.mil), k = a.yvr ? 1.2 : 1;
           body(xy[0], xy[1], a.track, kind, k, a.yvr && !trk ? DOT : DIM);
@@ -1179,6 +1315,7 @@
         }
       }
       ctx.globalAlpha = 1;
+      paints = paintsNext;
       drawTracked(now);
       syncSpin();
       if (trk) renderPanel();
@@ -1188,6 +1325,11 @@
     function drawShip(x, y, sh) {
       var shape = SHIP_SHAPES[sh.kind], r = shipPx(sh.length) / 2;
       var line = sh.kind === "ferry" ? SHIP_COLORS.ferry : SHIP_COLORS.line;
+      if (fxOn) {   // RETRO: one outline for every ship
+        ctx.save(); ctx.translate(x, y); ctx.rotate((sh.heading || 0) * Math.PI / 180); ctx.scale(9, 9);
+        path(ctx, SHIP_SHAPES.ferry.hull); ctx.strokeStyle = SHIP_COLORS.ferry; ctx.lineWidth = 1.5 / 9; ctx.stroke();
+        ctx.restore(); return 9;
+      }
       ctx.save(); ctx.translate(x, y); ctx.rotate((sh.heading || 0) * Math.PI / 180); ctx.scale(r, r);
       path(ctx, shape.hull);
       ctx.fillStyle = SHIP_COLORS.hull; ctx.fill();
@@ -1205,11 +1347,11 @@
       ctx.font = "700 14px 'Helvetica Neue', Arial, sans-serif";
       for (var i = 0; i < ships.length; i++) {
         var sh = ships[i];
-        var ll = deadReckon({ lat: sh.lat, lon: sh.lon, gs: sh.sog, track: sh.cog, t: sh.t }, now), xy = project(ll[0], ll[1]);
+        var ll = painted("s" + sh.mmsi, { lat: sh.lat, lon: sh.lon, gs: sh.sog, track: sh.cog, t: sh.t }, now), xy = project(ll[0], ll[1]);
         if (xy[0] < -50 || xy[0] > W + 50 || xy[1] < -50 || xy[1] > H + 50) continue;
         var color = sh.kind === "ferry" ? SHIP_COLORS.ferry : SHIP_COLORS.line;
         var tr = trails[sh.mmsi];
-        if (tr && tr.length > 1 && sh.sog > 1) {
+        if (!fxOn && tr && tr.length > 1 && sh.sog > 1) {   // RETRO: no trails
           ctx.globalAlpha = 0.45; ctx.strokeStyle = color; ctx.lineWidth = 1.5; ctx.beginPath();
           tr.forEach(function (p, j) { var q = project(p[0], p[1]); if (j) ctx.lineTo(q[0], q[1]); else ctx.moveTo(q[0], q[1]); });
           ctx.lineTo(xy[0], xy[1]); ctx.stroke(); ctx.globalAlpha = 1;
@@ -1386,7 +1528,8 @@
     }
     function drawTracked(now) {
       if (!trk || !trk.fix) return;
-      var f = trk.fix, ll = trkPos(now), xy = project(ll[0], ll[1]), r = trk.route, at = { lat: ll[0], lon: ll[1] };
+      var f = trk.fix, ll = painted("trk" + trk.hex, { lat: f.lat, lon: f.lon, gs: f.ground ? 0 : f.gs, track: f.track, t: f.t }, now), xy = project(ll[0], ll[1]), r = trk.route, at = { lat: ll[0], lon: ll[1] };
+      if (fxOn) paints["trk" + trk.hex] = paintsNext["trk" + trk.hex];   // drawn after paints is swapped in
       ctx.strokeStyle = DOT; ctx.globalAlpha = 0.6; ctx.lineWidth = 2;
       var seen = window.FlightAPI.trail(trk.hex), fl = trk.flown || [];   // where we saw it fly; before that OpenSky's track, else the great circle
       var before = flownBefore(fl, seen.length ? seen[0] : [at.lat, at.lon]);
@@ -1468,13 +1611,23 @@
         draw(); fetchNow(); fetchShips();
         shipTimer = setInterval(fetchShips, SHIP_MS);
         fetchTimer = setInterval(fetchNow, FETCH_MS);
-        drawTimer = setInterval(function () { if (!document.hidden) draw(); }, DRAW_MS);
+        drawTimer = setInterval(function () { if (!document.hidden) draw(); }, fxOn ? FX_DRAW_MS : DRAW_MS);
         if (trk) { trkPoll(); trkTimer = setInterval(trkPoll, FETCH_MS); }
         renderPanel();
       },
       // Weather layers: "rain" (radar, rain/ice/snow), "wind" (streaks), "clouds" (cover), "info" (the METAR text).
       layer: function (name, on) { enabled[name] = on; wxChanged(on && name === "rain"); },   // SETTINGS: enable/disable
       isLayer: function (name) { return !!enabled[name]; },
+      isRetro: function () { return fxOn; },
+      setRetro: function (on) {
+        fxOn = !!on && "filter" in ctx;
+        try { window.localStorage.setItem("mapView", fxOn ? "retro" : "normal"); } catch (e) {}
+        if (wxCtx) wxCtx.clearRect(0, 0, W, H);
+        if (shown) {   // the redraw rate goes with the view
+          clearInterval(drawTimer); drawTimer = setInterval(function () { if (!document.hidden) draw(); }, fxOn ? FX_DRAW_MS : DRAW_MS);
+          draw();
+        } else fxSync();
+      },
       weather: function (on) { wxOn = on; wxChanged(on && enabled.rain); },                  // quick menu: on/off
       weatherSwitch: function () { return wxOn; },
       isWeather: function () { return weatherOn; },
@@ -1800,6 +1953,18 @@
       html = trackCard(flight, 100001, FA, { state: "OFF", name: "TEST" }, null);
       assert.ok(html.indexOf("ON GROUND") >= 0 && html.indexOf("track-live") < 0);
     })();
+    (function () {
+      var n = 64, d = new Uint8ClampedArray(n * n * 4), seed = 7, rnd = function () { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+      fxSpeckle(d, n, rnd);
+      var zero = 0, full = 0;
+      for (var i = 3; i < d.length; i += 4) { if (d[i] === 0) zero++; if (d[i] > 200) full++; }
+      assert(zero > 0 && full > 0 && zero < n * n / 4, "grain has gaps and clumps");
+    })();
+    assert.strictEqual(sweptAt(0, -10, 0, 0, 18000).at, 17000, "north: passed at each turn's start");
+    assert.strictEqual(sweptAt(10, 0, 0, 0, 21300).at, 21250, "east: a quarter turn in");
+    assert.strictEqual(sweptAt(10, 0, 0, 0, 21200).at, 4250, "east, not yet this turn: the last one");
+    assert.strictEqual(sweptAt(-10, 0, 0, 0, 17000).at, 12750, "west: three quarters");
+    assert.strictEqual(sweptAt(10, -1, 0, 0, 20000).n, sweptAt(10, 1, 0, 0, 20000).n, "moving between passes: the same pass");
     console.log("map.js self-check passed");
   }
 })();
