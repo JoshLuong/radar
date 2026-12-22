@@ -911,28 +911,47 @@
     return Math.sqrt(dx * dx + dy * dy);
   }
   function inArea(c, nm, ap) { return nmBetween(c, ap) + nm <= AREA_NM; }
+  // Ground traffic must have an identifiable flight on this airport's schedule.
+  function scheduledGroundIndex(rows) {
+    var byCall = {}, byNo = {};
+    (rows || []).forEach(function (r) {
+      if (!r.flightNo || /^CANCEL/.test(r.status || "")) return;
+      var no = r.flightNo.toUpperCase(); byNo[no] = no; byCall[no] = no;
+      callsignsOf(r).forEach(function (cs) { byCall[cs.toUpperCase()] = no; });
+    });
+    return { calls: byCall, numbers: byNo };
+  }
+  function scheduledGround(a, index, ap, assigned) {
+    if (!ap || a.lat == null || a.lon == null || nmBetween(a, ap) > 5) return "";
+    var cs = (a.flight || "").trim().toUpperCase();
+    return index.calls[cs] || (assigned && index.numbers[String(assigned).toUpperCase()]) || "";
+  }
   // c: the view's centre, nm: radius that covers the screen.
   function getTraffic(c, nm) {
     var ap = active;
     nm = Math.min(nm || MAP_NM, MAX_NM); c = c || ap;
     return (inArea(c, nm, ap) ? areaAc() : aroundAc(c, nm))
       .then(function (all) {
-        // airborne, plus board flights moving on the ground (taxiing out / rolling); parked planes skipped
+        var schedule = heldRows[ap.iata] || {}, groundIndex = scheduledGroundIndex((schedule.dep || []).concat(schedule.arr || []));
+        // everything, parked too (parked: on the ground below 5 kt)
         var ac = all.filter(function (a) {
           return a.lat != null && a.lon != null && nmBetween(a, c) <= nm &&
-            !/^B/.test(a.category || "") &&   // gliders, balloons, parachutists, ultralights, drones: not drawn
-            (a.alt_baro !== "ground" || (boardCodes[a.hex] && (a.gs || 0) >= 5));
+            !/^B/.test(a.category || "") &&
+            (a.alt_baro !== "ground" || scheduledGround(a, groundIndex, ap, Date.now() - codeAt[a.hex] <= SEEN_KEEP_MS ? boardCodes[a.hex] : ""));
         });
         return Promise.all(ac.map(function (a) {
           var cs = (a.flight || "").trim();
+          var scheduledNo = a.alt_baro === "ground" ? scheduledGround(a, groundIndex, ap, Date.now() - codeAt[a.hex] <= SEEN_KEEP_MS ? boardCodes[a.hex] : "") : "";
           // routes (one adsbdb call per new callsign) only near the centre: a region view holds hundreds
-          return (cs && nmBetween(a, c) <= MAP_NM ? lookupRoute(cs) : Promise.resolve(routeCache[cs] || null)).then(function (route) {
+          var still = a.alt_baro === "ground" && (a.gs || 0) < 5;   // parked: no new route lookups, a big apron would be hundreds
+          return (cs && !still && nmBetween(a, c) <= MAP_NM ? lookupRoute(cs) : Promise.resolve(routeCache[cs] || null)).then(function (route) {
             return {
-              lat: a.lat, lon: a.lon, track: a.track, gs: a.gs, cat: a.category, type: a.t, hex: a.hex, cs: cs, mil: !!(a.dbFlags & 1), vr: a.baro_rate || 0,
+              lat: a.lat, lon: a.lon, track: a.track != null ? a.track : a.true_heading != null ? a.true_heading : a.mag_heading, gs: a.gs, cat: a.category, type: a.t, hex: a.hex, cs: cs, mil: !!(a.dbFlags & 1), vr: a.baro_rate || 0,
               alt: a.alt_baro === "ground" ? 0 : a.alt_baro, ground: a.alt_baro === "ground",   // the map's shadows and touchdowns
+              parked: still,   // its heading stands in for the track it hasn't got
               t: a._at - (a.seen_pos || 0) * 1000,     // when this position was true
               // the board's code for the same plane wins, so map and board agree
-              label: (boardCodes[a.hex] !== cs && boardCodes[a.hex]) || schedNo(route) || codeOf(route, cs) || a.r || "",   // the board's number, unless that's only the callsign
+              label: scheduledNo || (boardCodes[a.hex] !== cs && boardCodes[a.hex]) || schedNo(route) || codeOf(route, cs) || a.r || "",   // the board's number, unless that's only the callsign
               callsign: spokenCallsign(cs),
               yvr: !!boardCodes[a.hex] || (!!route && (route.origin === ap.iata || route.dest === ap.iata || !!yvrNos[route.iata]
                 || (nmBetween(a, ap) <= cfg().distNm && !!placeBy(a, route, heldRows[ap.iata], localNowMs(), ap))))   // as the board would place it
@@ -1368,6 +1387,14 @@
     // Late flights are looked up on ADS-B: airborne = departed; parked or not found stays delayed.
     airlineIcao.EI = "EIN"; airlineIcao.AC = "ACA";
     assert.strictEqual(callsignOf({ flightNo: "EI126" }), "EIN126"); assert.strictEqual(callsignOf({ flightNo: "ZZ9" }), ""); assert.strictEqual(callsignOf({ flightNo: "AC8466", callSign: "JZA8466" }), "JZA8466");
+    var groundRows = scheduledGroundIndex([{ flightNo: "EI126" }, { flightNo: "AC8466", callSign: "JZA8466" }, { flightNo: "AC9", status: "CANCELLED" }]);
+    var groundAp = { lat: 49.2, lon: -123.18 }, groundPlane = { lat: 49.2, lon: -123.18, flight: "JZA8466" };
+    assert.strictEqual(scheduledGround(groundPlane, groundRows, groundAp, ""), "AC8466", "operator callsign matches schedule");
+    assert.strictEqual(scheduledGround(Object.assign({}, groundPlane, { flight: "EIN126" }), groundRows, groundAp, ""), "EI126", "derived callsign matches schedule");
+    assert.strictEqual(scheduledGround(Object.assign({}, groundPlane, { flight: "DAL126" }), groundRows, groundAp, ""), "", "number alone does not match");
+    assert.strictEqual(scheduledGround(Object.assign({}, groundPlane, { flight: "" }), groundRows, groundAp, "EI126"), "EI126", "board assignment matches schedule");
+    assert.strictEqual(scheduledGround(Object.assign({}, groundPlane, { flight: "ACA9" }), groundRows, groundAp, ""), "", "cancelled flight excluded");
+    assert.strictEqual(scheduledGround(Object.assign({}, groundPlane, { lat: 50 }), groundRows, groundAp, ""), "", "ground aircraft at another airport excluded");
     var lr = [{ flightNo: "EI126", status: "ON TIME", _sched: iso(-26) }, { flightNo: "AC1", status: "ON TIME", _sched: iso(-20) }, { flightNo: "AC2", status: "ON TIME", _sched: iso(-5) }];
     var ck = checkLate(lr, { ACA1: { alt_baro: 31000 }, EIN126: { alt_baro: "ground" }, ACA2: { alt_baro: 100 } }, false, NOW);
     assert.strictEqual(ck[0].status, "ON TIME", "parked stays as it was"); assert.strictEqual(ck[1].status, "DEPARTED"); assert.strictEqual(ck[2].status, "ON TIME", "under 15 minutes isn't checked");

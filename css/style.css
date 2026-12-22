@@ -103,13 +103,16 @@ html:not(.mobile) #mode-title .ap { margin-left: 36px; }
   display: none; position: fixed; right: 54px; bottom: 48px; z-index: 3; gap: 8px; align-items: center;
   color: var(--dim); font-size: 22px; font-weight: 700; letter-spacing: 2px;
 }
-/* ZOOM's 1-5 row: floats above the menu in the menu's own style, right-aligned with it (five labels don't fit centred). */
+/* ZOOM's row: a bar per level (map.js MIN_ZOOM..MAX_ZOOM), floating above the menu, centred over its middle item
+   (ZOOM, focused): the menu's right edge + an item and a gap + half an item - half the bar. */
 #zoom-pick {
   display: none; position: fixed; right: 54px; bottom: 112px; z-index: 3; gap: 8px; align-items: center;
   color: var(--dim); font-size: 22px; font-weight: 700; letter-spacing: 2px; white-space: nowrap;
 }
-#zoom-pick .lvl { display: flex; align-items: center; justify-content: center; gap: 10px; min-width: 200px; padding: 0 10px; transform: scale(0.8); opacity: 0.55; }
-#zoom-pick .lvl.focus { transform: none; opacity: 1; color: var(--fg); }
+#zoom-pick { color: var(--fg); right: calc(54px + 290px + 8px + 145px - 180px); }
+#zoom-pick .zbar { display: flex; gap: 8px; width: 360px; }   /* as the boards' page bars (#mode-title .pgbar) */
+#zoom-pick .zbar i { flex: 1; height: 5px; background: var(--dim); }
+#zoom-pick .zbar i.on { background: var(--fg); }
 #map-menu .item { display: flex; align-items: center; justify-content: center; gap: 10px; width: 290px; white-space: nowrap; }   /* fixed slots: the carousel doesn't jitter */
 /* Carousel: the middle option full size and brighter, its neighbours smaller and fainter. */
 #map-menu .item { transform: scale(0.8); opacity: 0.55; }
@@ -221,18 +224,10 @@ html:not(.mobile).map-menu-open #track-panel { transform: translate(-50%, -126px
 #alert .btn.focus { opacity: 1; color: var(--fg); border-color: var(--fg); }
 #alert.emergency .title { color: #c8432a; }
 @keyframes alert-in { from { transform: translateY(100%); opacity: 0; } }
-/* RETRO view's radar sweep (map.js SWEEP_MS sets the turn, fxBeam paints and sizes the beam): its corner on the
-   screen centre, a crisp leading edge. One small image the GPU turns without repainting. */
-#sweep { position: fixed; left: -16px; top: -8px; width: calc(var(--screen-w, 1920px) + 32px); height: calc(var(--screen-h, 1080px) + 16px);   /* the map canvas's box (.map): the same centre as map.js's sweep */
+/* RETRO view's radar sweep line (map.js): the map canvas's box (.map), so the same centre as map.js's sweep; a thin bar
+   the GPU turns. What it leaves behind is a canvas over the map (map.js phFrame). */
+#sweep { position: fixed; left: -16px; top: -8px; width: calc(var(--screen-w, 1920px) + 32px); height: calc(var(--screen-h, 1080px) + 16px);
   z-index: 0; pointer-events: none; overflow: hidden; }
-#sweep i { position: absolute; right: 50%; bottom: 50%; transform-origin: 100% 100%;
-  border-right: 2px solid var(--fg); animation: sweep 17s linear infinite; will-change: transform; backface-visibility: hidden; }
-#sweep b { position: absolute; inset: 0; background-size: 100% 100%; opacity: 0.45; will-change: transform;
-  animation: dance 0.6s steps(1, end) infinite; }   /* each its own pace (map.js): the grain jumps about like static */
-#sweep u { position: absolute; inset: 0; background-size: 100% 100%; opacity: 0.5; transform-origin: 100% 100%; will-change: transform;
-  animation: swell 5s ease-in-out infinite alternate; }   /* scaled from the centre: the band slides along the arm */
-@keyframes swell { from { transform: scale(0.75); } to { transform: scale(1.3); } }
-@keyframes dance {
-  0% { transform: translate(0, 0); } 17% { transform: translate(2px, -3px); } 33% { transform: translate(-3px, 1px); }
-  50% { transform: translate(1px, 3px); } 67% { transform: translate(-2px, -2px); } 83% { transform: translate(3px, 2px); } }
+#sweep i { position: absolute; left: calc(50% - 1px); bottom: 50%; width: 2px; transform-origin: 50% 100%; background: var(--fg);
+  box-shadow: 0 0 6px rgba(132, 105, 0, 0.8); animation: sweep 17s linear infinite; will-change: transform; }
 @keyframes sweep { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }

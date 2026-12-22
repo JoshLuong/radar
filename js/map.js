@@ -9,9 +9,10 @@
   var BLEED_X = 16, BLEED_Y = 8, SCREEN_H = (typeof window !== "undefined" && window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.screenH) || 1080,   // web phones: the window's shape
       W = ((typeof window !== "undefined" && window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.screenW) || 1920) + 2 * BLEED_X,   // web: wider windows
       H = SCREEN_H + 2 * BLEED_Y;
-  // The view: centre + zoom level. ZOOM_NM is the screen height at each level
-  // (close, local, region, continent, world); the map starts on YVR at L1 (local).
-  var ZOOM_NM = [20, 60, 300, 1500, 10800], ZOOM_NAMES = ["CLOSE", "LOCAL", "REGION", "CONTINENT", "WORLD"];
+  // The view: centre + zoom level. ZOOM_NM is the screen height at each level (-1 closer, 0 close, 1 local,
+  // 2 region, 3 continent, 4 world); the map starts on YVR at 1 (local). CLOSER is -1 so every level test
+  // (ZOOM <= 1 and so on) reads as before, CLOSER counting as CLOSE.
+  var MIN_ZOOM = -1, MAX_ZOOM = 4, ZOOM_NM = { "-1": 7, 0: 20, 1: 60, 2: 300, 3: 1500, 4: 10800 };
   var HOME_ZOOM = 1;   // LOCAL: the default view; CLOSE is one step further in
   var CENTER = { lat: 49.1947, lon: -123.1792 }, ZOOM = HOME_ZOOM;
   var PX_PER_NM = SCREEN_H / ZOOM_NM[HOME_ZOOM];
@@ -133,6 +134,9 @@
   // Outline colours at night; by day the board's brightness (board.js) plus
   // setLight's extra lift on the outlines brings them up, fading in step.
   var LINES = { coast: "#2a2306", river: "#1d1804", runway: "#3a3006", border: "#1d1804", road: "#0e0b01", town: "#2a2306" };
+  // RETRO: the same lines in the board's yellow (DOT) at part strength. No blue in them, so a TV can't turn them grey.
+  function dot(a) { return "rgba(132,105,0," + a + ")"; }
+  var RETRO_LINES = { coast: dot(0.55), river: dot(0.35), runway: dot(0.6), border: dot(0.35), road: dot(0.15), town: dot(0.5) };
   var DOT = "#846900", DIM = "#3f3306";
 
   // lat/lon -> screen px (equirectangular, longitude scaled at the centre's
@@ -582,6 +586,23 @@
   function smallHidden(a) {
     return ZOOM >= 2 && !a.yvr && typeof window !== "undefined" && !!(window.FLIGHT_CONFIG && window.FLIGHT_CONFIG.touchMap) && kindOf(a.cat, a.type, a.mil).len < 26;
   }
+  // CLOSE keeps medium and larger parked aircraft; the closer level shows all sizes.
+  function parkedHidden(a, zoom) {
+    if (!a.parked) return false;
+    if (zoom > 0) return true;
+    return zoom === 0 && !/^(A3|A4|A5)$/.test(a.cat || "") && kindOf(a.cat, a.type, a.mil).len < 26;
+  }
+  function parkedLabels(candidates, planes) {
+    var placed = [];
+    candidates.sort(function (a, b) { return (b.priority - a.priority) || a.id.localeCompare(b.id); });
+    candidates.forEach(function (c) {
+      var box = { left: c.lx - 4, right: c.lx + c.width + 4, top: c.y - 13, bottom: c.y + (c.radio ? 27 : 13) };
+      if (planes.some(function (p) { return p.id !== c.id && p.x + 10 > box.left && p.x - 10 < box.right && p.y + 10 > box.top && p.y - 10 < box.bottom; })) return;
+      if (placed.some(function (p) { return box.left < p.box.right && box.right > p.box.left && box.top < p.box.bottom && box.bottom > p.box.top; })) return;
+      c.box = box; placed.push(c);
+    });
+    return placed;
+  }
 
   // Half outlines (right side, nose at y=-1, tail at y=+1); mirrored when drawn.
   var SHAPES = {
@@ -641,7 +662,7 @@
   // Grain alpha into RGBA d (n x n): fine 1px speck, with clumps (2-3px) and gaps scattered unevenly.
   function fxSpeckle(d, n, rnd) {
     var a = new Float32Array(n * n), i, x, y, k;
-    for (i = 0; i < a.length; i++) a[i] = 0.1 + 0.9 * Math.pow(rnd(), 1.4);
+    for (i = 0; i < a.length; i++) { var v = rnd(); a[i] = v < 0.3 ? 0 : 0.6 + 0.4 * (v - 0.3) / 0.7; }   // off or 60%+: faint specks show grey
     function spot(v, maxR) {
       var cx = Math.floor(rnd() * n), cy = Math.floor(rnd() * n), r = 1 + Math.floor(rnd() * maxR);
       for (y = 0; y < r; y++) for (x = 0; x < r; x++) if (rnd() < 0.8) { k = ((cy + y) % n) * n + (cx + x) % n; a[k] = v < 0 ? 0 : Math.max(a[k], v); }
@@ -664,8 +685,8 @@
   // else Natural Earth 10m (local, js/land.js), 50m (region) or 110m (continent/world) coast,
   // plus runways at local/region and airport dots + codes when zoomed out.
   var YVR_LL = { lat: 49.1947, lon: -123.1792 };
-  function drawBase() {
-    var L = LINES;
+  function drawBase(retro) {
+    var L = retro ? RETRO_LINES : LINES;
     var c = document.createElement("canvas");
     c.width = W; c.height = H;
     var g = c.getContext("2d"), geo = window.FLIGHT_GEO || { coast: [], rivers: [], runways: [] };
@@ -756,22 +777,17 @@
       fx.grain = fx.ctx.createPattern(grain, "repeat");
       fx.sweep = document.createElement("div"); fx.sweep.id = "sweep"; fx.sweep.style.display = "none";
       fx.sweep.innerHTML = "<i></i>";
-      var R = Math.ceil(Math.hypot(W, H) / 2) + 4, wedge = fx.sweep.firstChild;   // reaches the corners
-      wedge.style.width = wedge.style.height = R + "px";
-      fx.beams = [];
-      for (var bi = 0; bi < BEAM_FRAMES; bi++) {   // each its own grain and bands, jittered out of step (style.css): they crackle
-        var b = document.createElement("b"); b.style.backgroundImage = "url(" + fxBeam(R).toDataURL() + ")";
-        b.style.animationDuration = (0.5 + bi * 0.13) + "s"; b.style.animationDelay = -(bi * 0.19) + "s";   // out of step: no visible loop
-        wedge.appendChild(b); fx.beams.push(b);
-      }
-      var swell = document.createElement("u"); swell.style.backgroundImage = "url(" + fxBeam(R, true).toDataURL() + ")";
-      wedge.appendChild(swell);
+      fx.ph = fxCanvas(W, H); fx.ph.className = canvas.className; fx.ph.style.zIndex = "0"; fx.ph.style.display = "none"; fx.ph.style.pointerEvents = "none";
+      canvas.parentNode.insertBefore(fx.ph, canvas.nextSibling); fx.phCtx = fx.ph.getContext("2d");   // over the map: it flares the lines in place
+      fx.sweep.lastChild.style.height = Math.ceil(Math.hypot(W, H) / 2) + 4 + "px";   // the line reaches the corners
+      fx.flare = fxCanvas(W, H); fx.flareCtx = fx.flare.getContext("2d"); fx.phGrain = fx.phCtx.createPattern(grain, "repeat");
+      fx.wedgeR = Math.ceil(Math.hypot(W, H) / 2); fx.wedge = phWedge(fx.wedgeR);
       canvas.parentNode.insertBefore(fx.sweep, canvas);   // under the drawing: what it passes stays readable
     }
     function fxBuild() {   // the halos, from the finished map
       var g = fx.glow.getContext("2d");
       g.clearRect(0, 0, FX_W, FX_H);
-      g.filter = "blur(16px)"; g.drawImage(canvas, 0, 0, FX_W, FX_H);
+      g.filter = "blur(12px)"; g.drawImage(canvas, 0, 0, FX_W, FX_H);
       g.filter = "none"; g.globalCompositeOperation = "lighter";
       g.drawImage(fx.glow, 0, 0); g.drawImage(fx.glow, 0, 0); g.drawImage(fx.glow, 0, 0);   // x8: a thin line's halo is faint
       g.globalAlpha = 0.5; g.filter = "blur(5px)"; g.drawImage(canvas, 0, 0, FX_W, FX_H); g.filter = "none"; g.globalAlpha = 1;   // dimmer than the text it sits under
@@ -782,6 +798,7 @@
       if (document.hidden) return;
       var now = Date.now(), g = fx.ctx, t = (now - fx.from) / FX_DRIFT_MS;
       if (fxDirty && now - fxAt >= FX_MS) { fxDirty = false; fxAt = now; fxBuild(); }
+      phFlare();   // every frame: its grain and shift change, so the flare crackles
       if (t >= 1) { fx.a = fx.b; fx.b = fxPatch(); fx.from = now; t = 0; }
       var m = fx.mix.getContext("2d");
       m.clearRect(0, 0, FX_PATCH[0], FX_PATCH[1]); m.globalAlpha = 1 - t; m.drawImage(fx.a, 0, 0); m.globalAlpha = t; m.drawImage(fx.b, 0, 0); m.globalAlpha = 1;
@@ -803,45 +820,61 @@
       paintsNext[key] = p;
       return p.ll;
     }
-    // The sweep's beam, painted once (r x r, the centre at its bottom-right, the edge pointing up): brightest just
-    // behind the edge and toward the rim, fading toward the centre and over BEAM_DEG behind, all grainy.
-    // Each frame its own interference too: a few rings a little stronger or weaker, placed at random.
-    var BEAM_DEG = 50, BEAM_FRAMES = 3;
-    function fxBeam(r, swell) {   // swell: only a soft ring of it, no rings (the glow that slides along the arm)
-      var c = fxCanvas(r, r), g = c.getContext("2d"), im = g.createImageData(r, r), d = im.data, rnd = Math.random;
-      var rings = [0, 1, 2, 3].map(function () { return [0.15 + rnd() * 1.2, 0.02 + rnd() * 0.06, (rnd() - 0.4) * 0.7]; });
+    // RETRO's sweep: the map flares where the line has just passed. fx.flare (phFlare, each FX_MS) is the map bright
+    // and nudged sideways (interference). Each PH_MS it goes over the map with a faint wash of static, cut by fresh
+    // grain and shown through phWedge turned to the line, fading over PH_TRAIL_DEG behind. One smooth wedge: no seams.
+    var PH_MS = 66, PH_BAND_PX = 18, PH_TRAIL_DEG = 55, PH_SHIFT_PX = 3, PH_WASH = 0.12;
+    function phWedge(r) {   // r x r, the centre at its bottom-right, the line along its right edge: alpha only
+      var c = fxCanvas(r, r), g = c.getContext("2d"), im = g.createImageData(r, r), d = im.data;
       for (var y = 0; y < r; y++) for (var x = 0; x < r; x++) {
-        var dx = r - x, dy = r - y, q = Math.hypot(dx, dy) / r, th = Math.atan2(dx, dy) * 180 / Math.PI / BEAM_DEG;
-        if (th >= 1 || q > 1.42) continue;
-        var ang = Math.pow(1 - th, 2.4), rad = Math.min(1, Math.max(0, (q - 0.03) / 0.45)), v = rnd(), grn = v < 0.06 ? 0 : v > 0.97 ? 1.6 : 0.5 + 0.5 * Math.pow(v, 0.5);
-        var band = 1, e;
-        if (swell) { e = (q - 0.55) / 0.2; band = 1.4 * Math.exp(-e * e); }
-        else for (var k = 0; k < 4; k++) { e = (q - rings[k][0]) / rings[k][1]; band += rings[k][2] * Math.exp(-e * e); }
+        var dx = r - x, dy = r - y, th = Math.atan2(dx, dy) * 180 / Math.PI / PH_TRAIL_DEG, q = Math.hypot(dx, dy) / r;
+        var band = Math.exp(-dx / PH_BAND_PX), trail = th < 1 ? 0.75 * Math.pow(1 - th, 1.6) * Math.min(1, q / 0.35) : 0;   // band: as wide at the tip as at the rim
+        if (band < 0.01 && !trail) continue;
         var i = (y * r + x) * 4;
-        d[i] = 132; d[i + 1] = 105; d[i + 2] = 0;   // --fg
-        d[i + 3] = Math.min(255, 255 * 0.7 * ang * Math.pow(rad, 0.7) * grn * Math.max(0, band));
+        d[i] = 132; d[i + 1] = 105; d[i + 3] = 255 * Math.max(band, trail);
       }
       g.putImageData(im, 0, 0);
       return c;
+    }
+    function phFlare() {
+      var g = fx.flareCtx, dx = (Math.random() - 0.5) * 2 * PH_SHIFT_PX;
+      g.globalCompositeOperation = "source-over"; g.clearRect(0, 0, W, H);
+      g.globalCompositeOperation = "lighter";
+      g.drawImage(canvas, dx, 0); g.drawImage(canvas, dx, 0);
+      for (var k = 0; k < 3; k++) g.drawImage(fx.glow, dx, 0, W, H);   // the halo lit up too: the lines alone are near full already
+      g.globalCompositeOperation = "source-over";
+    }
+    function phFrame() {
+      if (document.hidden) return;
+      var g = fx.phCtx, a = (Date.now() % SWEEP_MS) / SWEEP_MS * 360 * Math.PI / 180, r = fx.wedgeR;
+      g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; g.clearRect(0, 0, W, H);
+      g.drawImage(fx.flare, 0, 0);
+      g.globalCompositeOperation = "destination-over"; g.fillStyle = dot(PH_WASH); g.fillRect(0, 0, W, H);   // the static's wash
+      g.globalCompositeOperation = "destination-in";                       // fresh grain each frame: it crackles
+      var ox = Math.random() * 256, oy = Math.random() * 256;
+      g.translate(-ox, -oy); g.fillStyle = fx.phGrain; g.fillRect(ox, oy, W, H); g.setTransform(1, 0, 0, 1, 0, 0);
+      g.translate(W / 2, H / 2); g.rotate(a); g.drawImage(fx.wedge, -r, -r);
+      g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = "source-over";
     }
     function fxSync() {
       var active = fxOn && shown;
       if (active) fxInit();
       if (fx) {
-        fx.out.style.display = wxCtx.canvas.style.display = fx.sweep.style.display = active ? "block" : "none";
+        fx.out.style.display = wxCtx.canvas.style.display = fx.sweep.style.display = fx.ph.style.display = active ? "block" : "none";
       }
       if (active && !fxTimer) {   // the line's turn set once, from the epoch as sweptAt: setting it again would jump it
-        var line = fx.sweep.firstChild;
+        var line = fx.sweep.lastChild;
         line.style.animation = "none"; void line.offsetWidth;
         line.style.animation = "sweep " + SWEEP_MS + "ms linear " + -(Date.now() % SWEEP_MS) + "ms infinite";
         fxDirty = true; fxFrame(); fxTimer = setInterval(fxFrame, FX_MS);
+        phFlare(); fx.phTimer = setInterval(phFrame, PH_MS);
       }
-      else if (!active && fxTimer) { clearInterval(fxTimer); fxTimer = null; }
+      else if (!active && fxTimer) { clearInterval(fxTimer); clearInterval(fx.phTimer); fxTimer = null; }
     }
-    function baseKey() { return [ZOOM, CENTER.lat.toFixed(3), CENTER.lon.toFixed(3)].join("|"); }
+    function baseKey() { return [ZOOM, CENTER.lat.toFixed(3), CENTER.lon.toFixed(3), fxOn ? "r" : ""].join("|"); }
     function rebase() {
       var k = baseKey();
-      if (!bases[k]) { if (Object.keys(bases).length >= 2) bases = {}; bases[k] = drawBase(); }   // 8MB each: TV video memory is tight
+      if (!bases[k]) { if (Object.keys(bases).length >= 2) bases = {}; bases[k] = drawBase(fxOn); }   // 8MB each: TV video memory is tight
       base = bases[k];
     }
     var pan = null;   // {port, back: {lat, lon, zoom}} while picking an airport
@@ -1171,18 +1204,19 @@
       g.closePath();
     }
     // Body along track (degrees, 0 = north); a dot when an arrow has no heading.
-    function body(x, y, track, kind, k, color) {
+    function body(x, y, track, kind, k, color, still) {   // still: parked, its props don't turn
       if (fxOn) kind = { k: "arrow", len: 16 };   // RETRO: every plane the arrow
+      else if (still && kind.k === "arrow") kind = { k: "jet", len: 20 };   // parked, type unknown: at an airport, an airliner
       var r = kind.len * k / 2;
       ctx.fillStyle = color;
-      if (kind.k === "arrow" && track == null) { ctx.beginPath(); ctx.arc(x, y, 3 * k, 0, Math.PI * 2); ctx.fill(); return; }
+      if (kind.k === "arrow" && track == null && !still) { ctx.beginPath(); ctx.arc(x, y, 3 * k, 0, Math.PI * 2); ctx.fill(); return; }
       ctx.save(); ctx.translate(x, y); ctx.rotate((track || 0) * Math.PI / 180); ctx.scale(r, r);
       if (kind.k === "heli") {
         ctx.beginPath(); ctx.ellipse(0, -0.35, 0.26, 0.42, 0, 0, Math.PI * 2); ctx.fill();
         ctx.fillRect(-0.05, 0, 0.1, 0.95); ctx.fillRect(-0.22, 0.88, 0.44, 0.08);
       } else { path(ctx, SHAPES[kind.k]); ctx.fill(); }
       ctx.restore();
-      if (kind.k === "heli" || kind.k === "prop" || kind.k === "twin") spinners.push({ x: x, y: y, rot: (track || 0) * Math.PI / 180, kind: kind.k, r: r, color: color, alpha: ctx.globalAlpha });   // the body's opacity (receded while tracking)
+      if (!still && (kind.k === "heli" || kind.k === "prop" || kind.k === "twin")) spinners.push({ x: x, y: y, rot: (track || 0) * Math.PI / 180, kind: kind.k, r: r, color: color, alpha: ctx.globalAlpha });   // the body's opacity (receded while tracking)
     }
     // One overlay frame: rotor blades turning; props seen from above as a blade
     // line across the nose (or each wing engine) that grows and shrinks as it spins.
@@ -1199,7 +1233,7 @@
     function runwaysInUse(list, rws, now) {
       var use = rws.map(function (rw) { return { rw: rw, g: 0, track: 0 }; });
       list.forEach(function (a) {
-        if (!a.ground && !(a.alt < RUN_FT)) return;
+        if (a.parked || (!a.ground && !(a.alt < RUN_FT))) return;
         var ll = deadReckon(a, now), p = { lat: ll[0], lon: ll[1], track: a.track, alt: a.alt, ground: a.ground, gs: a.gs }, best = null, bi = -1;
         rws.forEach(function (rw, i) { var f = runwayFit(p, rw); if (f && (!best || f.xt < best.xt)) { best = f; bi = i; } });
         if (best && best.use > use[bi].g) { use[bi].g = best.use; use[bi].track = a.track; }
@@ -1282,7 +1316,7 @@
       else ctx.drawImage(base, 0, 0);                      // outlines over the weather: they stay yellow, not tinted
       ctx.filter = "none";
       if (fxOn) {   // RETRO: range rings round the sweep's centre
-        ctx.strokeStyle = LINES.coast; ctx.lineWidth = 1.2; ctx.beginPath();
+        ctx.strokeStyle = RETRO_LINES.coast; ctx.lineWidth = 1.2; ctx.beginPath();
         RETRO_RINGS.forEach(function (f) { ctx.moveTo(W / 2 + f * SCREEN_H, H / 2); ctx.arc(W / 2, H / 2, f * SCREEN_H, 0, Math.PI * 2); });
         ctx.stroke();
       }
@@ -1296,24 +1330,40 @@
       if (pick) drawPick(now);
       if (ZOOM >= 3) { drawTracked(now); syncSpin(); if (trk) renderPanel(); return; }      // live traffic isn't fetched this far out
       var radioOn = !!(window.FlightATC && window.FlightATC.isOn());
+      var parkedNames = [], parkedPlanes = [];
       if (trk) ctx.globalAlpha = TRK_OTHERS_ALPHA;         // tracking: everything else recedes
       for (var pass = 0; pass < 2; pass++) {             // other traffic first, YVR flights on top
         for (var i = 0; i < traffic.length; i++) {
           var a = traffic[i];
-          if (a.yvr !== (pass === 1) || (trk && a.hex === trk.hex) || smallHidden(a)) continue;   // the tracked plane is drawn on its own, on top
+          if (a.yvr !== (pass === 1) || (trk && a.hex === trk.hex) || smallHidden(a) || parkedHidden(a, ZOOM)) continue;   // the tracked plane is drawn separately
           var ll = painted(a.hex || a.label, a, now), xy = project(ll[0], ll[1]);
           if (xy[0] < -50 || xy[0] > W + 50 || xy[1] < -20 || xy[1] > H + 20) continue;
           var kind = kindOf(a.cat, a.type, a.mil), k = a.yvr ? 1.2 : 1;
-          body(xy[0], xy[1], a.track, kind, k, a.yvr && !trk ? DOT : DIM);
+          body(xy[0], xy[1], a.track, kind, k, a.yvr && !trk ? DOT : DIM, a.parked);
           var lx = xy[0] + Math.max(12, kind.len * k / 2 + 6);
+          var radio = radioOn && a.yvr && a.callsign && a.callsign !== a.label ? a.callsign : "";
+          if (a.parked) {
+            var id = a.hex || a.label || String(i);
+            parkedPlanes.push({ id: id, x: xy[0], y: xy[1] });
+            if (ZOOM === MIN_ZOOM && a.label) {
+              var width = ctx.measureText(a.label).width;
+              if (radio) { ctx.font = "700 10px 'Helvetica Neue', Arial, sans-serif"; width = Math.max(width, ctx.measureText(radio).width); ctx.font = "700 18px 'Helvetica Neue', Arial, sans-serif"; }
+              parkedNames.push({ id: id, x: xy[0], y: xy[1], lx: lx, width: width, label: a.label, radio: radio, color: a.yvr && !trk ? DOT : DIM, priority: a.yvr ? 1 : 0 });
+            }
+            continue;
+          }
           if (a.label) ctx.fillText(a.label, lx, xy[1]);
-          if (radioOn && a.yvr && a.callsign && a.callsign !== a.label) {   // radio callsign (only while the tower radio plays)
+          if (radio) {   // radio callsign (only while the tower radio plays)
             ctx.font = "700 10px 'Helvetica Neue', Arial, sans-serif"; ctx.fillStyle = DIM;
-            ctx.fillText(a.callsign, lx, xy[1] + 15);
+            ctx.fillText(radio, lx, xy[1] + 15);
             ctx.font = "700 18px 'Helvetica Neue', Arial, sans-serif";
           }
         }
       }
+      parkedLabels(parkedNames, parkedPlanes).forEach(function (p) {
+        ctx.fillStyle = p.color; ctx.fillText(p.label, p.lx, p.y);
+        if (p.radio) { ctx.font = "700 10px 'Helvetica Neue', Arial, sans-serif"; ctx.fillStyle = DIM; ctx.fillText(p.radio, p.lx, p.y + 15); ctx.font = "700 18px 'Helvetica Neue', Arial, sans-serif"; }
+      });
       ctx.globalAlpha = 1;
       paints = paintsNext;
       drawTracked(now);
@@ -1363,7 +1413,7 @@
     // Planes on screen now that the picker can land on: [{a, x, y}].
     function pickable(now) {
       if (ZOOM >= 3) return [];
-      return traffic.filter(function (a) { return a.hex && !smallHidden(a); }).map(function (a) {
+      return traffic.filter(function (a) { return a.hex && !smallHidden(a) && !parkedHidden(a, ZOOM); }).map(function (a) {
         var ll = deadReckon(a, now), xy = project(ll[0], ll[1]);
         return { a: a, x: xy[0], y: xy[1] };
       }).filter(function (p) { return p.x >= 0 && p.x <= W && p.y >= 0 && p.y <= H; });
@@ -1623,6 +1673,7 @@
         fxOn = !!on && "filter" in ctx;
         try { window.localStorage.setItem("mapView", fxOn ? "retro" : "normal"); } catch (e) {}
         if (wxCtx) wxCtx.clearRect(0, 0, W, H);
+        bases = {}; rebase();
         if (shown) {   // the redraw rate goes with the view
           clearInterval(drawTimer); drawTimer = setInterval(function () { if (!document.hidden) draw(); }, fxOn ? FX_DRAW_MS : DRAW_MS);
           draw();
@@ -1635,17 +1686,15 @@
       // View + airport picker. Centre moves to an airport; zoom steps L0..L4.
       setView: function (lat, lon, zoom) { trackStop(); view(lat, lon, zoom == null ? ZOOM : zoom); if (shown) { ships = []; trails = {}; fetchShips(); } },   // fetchShips keeps its own rate guard
       zoom: function () { return ZOOM; },
-      zoomName: function () { return ZOOM_NAMES[ZOOM]; },
-      zoomNames: ZOOM_NAMES,
-      zoomLevels: ZOOM_NM.length, homeZoom: HOME_ZOOM,
-      zoomStep: function () { this.zoomTo((ZOOM + 1) % ZOOM_NM.length); },
+      minZoom: MIN_ZOOM, maxZoom: MAX_ZOOM, homeZoom: HOME_ZOOM,
+      zoomStep: function () { this.zoomTo(ZOOM >= MAX_ZOOM ? MIN_ZOOM : ZOOM + 1); },
       zoomTo: function (z) {
         if (z === ZOOM) return;
         if (trk) trk.manual = true;   // the user's zoom sticks while tracking
         if (pan && !eligible(pan.port, z)) pan.port = nearestPort(pan.port, ports(), z) || pan.port;   // zoomed past it: snap to a hub
         var at = pan ? pan.port : CENTER;
         view(at.lat, at.lon, z);
-        if (z === 0) fetchShips();
+        if (z <= 0) fetchShips();
       },
       isPanning: function () { return !!pan; },
       // Plane picker (TRACK keyboard's MAP key): starts on the plane nearest the middle; false when none are shown.
@@ -1883,6 +1932,14 @@
     assert.strictEqual(kindOf("", "F35").k, "fighter");
     assert.strictEqual(kindOf("A3", "C30J").len, 34, "military heavy by type");
     assert.strictEqual(kindOf(undefined, undefined).k, "arrow");
+    assert.strictEqual(parkedHidden({ parked: true, cat: "A1" }, 0), true, "small parked plane hidden at CLOSE");
+    assert.strictEqual(parkedHidden({ parked: true, cat: "A3", type: "AT76" }, 0), false, "medium turboprop shown at CLOSE");
+    assert.strictEqual(parkedHidden({ parked: true, cat: "A1" }, -1), false, "small parked plane shown at closest zoom");
+    assert.strictEqual(parkedHidden({ parked: true, cat: "A5" }, 1), true, "parked planes hidden at LOCAL");
+    assert.strictEqual(parkedHidden({ parked: false, cat: "A1" }, 0), false, "moving planes unaffected");
+    var parkedTest = [{ id: "a", lx: 20, y: 20, width: 50, priority: 0 }, { id: "b", lx: 45, y: 20, width: 50, priority: 0 }, { id: "c", lx: 20, y: 90, width: 50, priority: 0 }];
+    assert.deepStrictEqual(parkedLabels(parkedTest, []).map(function (p) { return p.id; }), ["a", "c"], "overlapping parked labels suppressed");
+    assert.strictEqual(parkedLabels([{ id: "a", lx: 20, y: 20, width: 50, priority: 0 }], [{ id: "b", x: 45, y: 20 }]).length, 0, "parked labels do not cover nearby planes");
     assert.strictEqual(kindOf("", "", 1).k, "jet", "unknown military: not the arrow");
     assert.strictEqual(kindOf("", "H60", 1).k, "heli"); assert.strictEqual(kindOf("", "C295", 1).k, "twin");
     var u = radarUrl("RADAR_1KM_RRAI", "", 0), bb = /BBOX=([^&]+)/.exec(u)[1].split(",").map(Number);
@@ -1956,9 +2013,9 @@
     (function () {
       var n = 64, d = new Uint8ClampedArray(n * n * 4), seed = 7, rnd = function () { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
       fxSpeckle(d, n, rnd);
-      var zero = 0, full = 0;
-      for (var i = 3; i < d.length; i += 4) { if (d[i] === 0) zero++; if (d[i] > 200) full++; }
-      assert(zero > 0 && full > 0 && zero < n * n / 4, "grain has gaps and clumps");
+      var zero = 0, faint = 0;
+      for (var i = 3; i < d.length; i += 4) { if (d[i] === 0) zero++; else if (d[i] < 150) faint++; }
+      assert(zero > 0 && zero < n * n / 2 && faint === 0, "grain: gaps, and no faint specks");
     })();
     assert.strictEqual(sweptAt(0, -10, 0, 0, 18000).at, 17000, "north: passed at each turn's start");
     assert.strictEqual(sweptAt(10, 0, 0, 0, 21300).at, 21250, "east: a quarter turn in");

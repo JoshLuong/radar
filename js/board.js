@@ -667,7 +667,7 @@
         label: function () { return (map && map.tracking()) || "TRACK"; } },
       { act: function () { if (map) zoomPick = { at: map.zoom() }; },   // opens the 1-5 row above, on the current level
         icon: function () { return svg(ZOOM_ICON); },
-        label: function () { return map ? (map.zoom() + 1) + "/" + map.zoomLevels : ""; } },
+        label: function () { return map ? (map.zoom() - map.minZoom + 1) + "/" + (map.maxZoom - map.minZoom + 1) : ""; } },
       { act: function () { if (map && !map.isPanning()) openKbd(airportKbd()); },   // type an airport, or (the default) pick one on the map
         icon: function () { return svg(CROSSHAIR); },
         label: function () { var p = map && map.isPanning() ? map.panPort() : window.FlightAPI.airport(); return p ? p.iata : ""; } },
@@ -745,14 +745,13 @@
     function renderZoomPick() {
       if (!zoomEl) { zoomEl = document.createElement("div"); zoomEl.id = "zoom-pick"; document.body.appendChild(zoomEl); }
       if (!zoomPick) { zoomEl.style.display = "none"; return; }
-      zoomEl.innerHTML = map.zoomNames.map(function (n, i) {
-        return '<div class="lvl' + (i === zoomPick.at ? " focus" : "") + '">' + svg(ZOOM_ICON) + "<span>" + (i + 1) + " " + n + "</span></div>";
-      }).join("");
+      var segs = "";   // a bar per level, closest first, lit up to the one picked (the boards' page bars)
+      for (var z = map.minZoom; z <= map.maxZoom; z++) segs += "<i" + (z <= zoomPick.at ? ' class="on"' : "") + "></i>";
+      zoomEl.innerHTML = '<span class="zbar">' + segs + "</span>";
       zoomEl.style.display = "flex";
     }
     function zoomKey(code) {
-      var n = map.zoomNames.length;
-      if (code === 37 || code === 39) zoomPick.at = Math.max(0, Math.min(n - 1, zoomPick.at + (code === 37 ? -1 : 1)));
+      if (code === 37 || code === 39) zoomPick.at = Math.max(map.minZoom, Math.min(map.maxZoom, zoomPick.at + (code === 37 ? -1 : 1)));
       else if (code === 13) { map.zoomTo(zoomPick.at); zoomPick = null; }
       else if (code === 10009 || code === 27 || code === 38 || code === 40) zoomPick = null;
       else return false;
@@ -1219,7 +1218,7 @@
       },
       trackPlane: function (found) { if (map && mapOn) map.track(found); },   // found: a targets() plane, tracked as the TRACK picker does
       targets: function () { return map && mapOn ? map.targets() : { planes: [], ports: [] }; },   // phone tap boxes
-      zoom: function (dir) { if (map) map.zoomTo(Math.max(0, Math.min(map.zoomLevels - 1, map.zoom() + dir))); },
+      zoom: function (dir) { if (map) map.zoomTo(Math.max(map.minZoom, Math.min(map.maxZoom, map.zoom() + dir))); },
       kbdText: function (t) { if (!kbd) return; kbd.text = t.slice(0, kbd.opts.max); kbd.msg = ""; renderKbd(); },   // a native input drives the TRACK/HOME/AIRPORT keyboard
       kbdEnter: function () { if (!kbd) return; var q = kbd.text.trim(); if (q) kbd.opts.enter(q); },
       kbdMax: function () { return kbd ? kbd.opts.max : 0; },
