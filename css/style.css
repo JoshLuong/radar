@@ -231,3 +231,5 @@ html:not(.mobile).map-menu-open #track-panel { transform: translate(-50%, -126px
 #sweep i { position: absolute; left: calc(50% - 1px); bottom: 50%; width: 2px; transform-origin: 50% 100%; background: var(--fg);
   box-shadow: 0 0 6px rgba(132, 105, 0, 0.8); animation: sweep 17s linear infinite; will-change: transform; }
 @keyframes sweep { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+#nl-badge-frame { display: none !important; }
